@@ -1,5 +1,6 @@
 import { isGitRequest, proxyGit } from "./git";
 import { createRepo, getRepo, listRepos } from "./repos";
+import { deleteSecret, listSecrets, putSecret, setRunner } from "./settings";
 import type { Env } from "./types";
 
 function handleError(error: unknown): Response {
@@ -28,6 +29,20 @@ export default {
       const repoMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)$/);
       if (repoMatch && request.method === "GET") {
         return getRepo(request, env, repoMatch[1], repoMatch[2]);
+      }
+
+      const runnerMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)\/settings\/runner$/);
+      if (runnerMatch && request.method === "PUT") {
+        return setRunner(request, env, runnerMatch[1], runnerMatch[2]);
+      }
+
+      const secretsMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)\/secrets(?:\/([^/]+))?$/);
+      if (secretsMatch) {
+        const [, owner, name, secretName] = secretsMatch;
+        if (!secretName && request.method === "GET") return listSecrets(request, env, owner, name);
+        if (secretName && request.method === "PUT") return putSecret(request, env, owner, name, secretName);
+        if (secretName && request.method === "DELETE") return deleteSecret(request, env, owner, name, secretName);
+        return new Response("Method Not Allowed", { status: 405 });
       }
 
       return Response.json({

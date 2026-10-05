@@ -56,7 +56,7 @@ export async function createRepo(request: Request, env: Env): Promise<Response> 
       artifactName,
       body.description ?? "",
       visibility,
-      created.defaultBranch ?? "main",
+      "main",
       ciRunner
     ).first<RepoRow>();
 

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>git.inds.space</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="git.inds.space home">
+      <span class="mark">git</span>
+      <span class="brand-text">inds.space</span>
+    </a>
+    <nav class="topnav">
+      <a href="/">Repositories</a>
+      <a href="/new" class="button compact">New</a>
+    </nav>
+  </header>
+
+  <main id="app" class="shell">
+    <div class="loading">Loading…</div>
+  </main>
+
+  <template id="empty-template">
+    <section class="empty-state">
+      <h2>Nothing here yet</h2>
+      <p>This part of the forge is intentionally empty until the backend lands.</p>
+    </section>
+  </template>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

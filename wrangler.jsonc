@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "inds-git",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-05",
+  "observability": { "enabled": true },
+  "artifacts": [
+    {
+      "binding": "ARTIFACTS",
+      "namespace": "default"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "git-forge",
+      "database_id": "REPLACE_ME"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "CI_STORAGE",
+      "bucket_name": "git-ci"
+    }
+  ],
+  "vars": {
+    "DEFAULT_CI_RUNNER": "sandbox"
+  }
+}

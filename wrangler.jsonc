@@ -3,18 +3,21 @@
   "name": "inds-git",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-05",
-  "observability": { "enabled": true },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true }
+  },
   "artifacts": [
     {
       "binding": "ARTIFACTS",
-      "namespace": "default"
+      "namespace": "git"
     }
   ],
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "git-forge",
-      "database_id": "REPLACE_ME"
+      "database_id": "46f3ec8f-b995-4abc-b22b-a74862d1f22b"
     }
   ],
   "r2_buckets": [
@@ -23,6 +26,16 @@
       "bucket_name": "git-ci"
     }
   ],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*",
+      "/*/*.git*",
+      "/health"
+    ]
+  },
   "vars": {
     "DEFAULT_CI_RUNNER": "sandbox"
   }

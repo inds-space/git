@@ -1,4 +1,4 @@
-import { currentPrincipal, isGitRequest as never, proxyAuthMachine } from "./auth";
+import { currentPrincipal, proxyAuthMachine } from "./auth";
 import { isGitRequest, proxyGit } from "./git";
 import { createRepo, getRepo, listRepos } from "./repos";
 import { deleteSecret, listSecrets, putSecret, setRunner } from "./settings";

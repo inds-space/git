@@ -2,7 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "inds-git",
   "main": "src/index.ts",
-  "compatibility_date": "2026-10-05",
+  "compatibility_date": "2026-10-06",
   "observability": {
     "enabled": true,
     "logs": { "enabled": true }
@@ -37,6 +37,7 @@
     ]
   },
   "vars": {
+    "AUTH_ORIGIN": "https://auth.inds.space",
     "DEFAULT_CI_RUNNER": "sandbox"
   }
 }

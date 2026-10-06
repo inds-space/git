@@ -1,3 +1,4 @@
+import { currentPrincipal, isGitRequest as never, proxyAuthMachine } from "./auth";
 import { isGitRequest, proxyGit } from "./git";
 import { createRepo, getRepo, listRepos } from "./repos";
 import { deleteSecret, listSecrets, putSecret, setRunner } from "./settings";
@@ -18,6 +19,26 @@ export default {
 
       if (request.method === "GET" && url.pathname === "/health") {
         return Response.json({ ok: true, service: "git.inds.space" });
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/auth/me") {
+        return currentPrincipal(request, env);
+      }
+
+      if (url.pathname === "/api/auth/git-keys") {
+        if (request.method === "GET" || request.method === "POST") {
+          return proxyAuthMachine(request, env, "/api/machine/git-keys");
+        }
+        return new Response("Method Not Allowed", { status: 405 });
+      }
+
+      const gitKeyMatch = url.pathname.match(/^\/api\/auth\/git-keys\/([^/]+)$/);
+      if (gitKeyMatch && request.method === "DELETE") {
+        return proxyAuthMachine(
+          request,
+          env,
+          "/api/machine/git-keys/" + encodeURIComponent(gitKeyMatch[1]),
+        );
       }
 
       if (url.pathname === "/api/repos") {

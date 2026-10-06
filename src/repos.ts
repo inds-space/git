@@ -7,12 +7,15 @@ export async function findRepo(env: Env, owner: string, name: string): Promise<R
   ).bind(owner, name).first<RepoRow>();
 }
 
+function orgCanCreate(role: string): boolean {
+  return role.split(",").map((item) => item.trim()).some((item) => item === "owner" || item === "admin");
+}
+
 export async function createRepo(request: Request, env: Env): Promise<Response> {
   const principal = await requireAuth(request, env);
   const body = await request.json() as {
     name?: string;
     owner?: string;
-    ownerId?: string;
     ownerType?: "user" | "org";
     description?: string;
     visibility?: "public" | "private";
@@ -20,23 +23,37 @@ export async function createRepo(request: Request, env: Env): Promise<Response> 
   };
 
   const name = body.name?.trim();
-  const owner = body.owner?.trim() || principal.username?.trim();
-  const ownerId = body.ownerId?.trim() || principal.id;
   const ownerType = body.ownerType ?? "user";
   const visibility = body.visibility ?? "private";
   const ciRunner = body.ciRunner ?? env.DEFAULT_CI_RUNNER ?? "sandbox";
+
+  let owner = body.owner?.trim() || "";
+  let ownerId = "";
+
+  if (ownerType === "user") {
+    const username = principal.username?.trim();
+    if (!username) return Response.json({ error: "Your Auth account needs a username before creating personal repositories." }, { status: 400 });
+    owner ||= username;
+    if (owner.toLowerCase() !== username.toLowerCase()) {
+      return Response.json({ error: "You cannot create a repository for another user." }, { status: 403 });
+    }
+    owner = username;
+    ownerId = principal.id;
+  } else {
+    const membership = principal.organizations.find((org) => org.slug.toLowerCase() === owner.toLowerCase());
+    if (!membership || !orgCanCreate(membership.role)) {
+      return Response.json({ error: "You must be an organization owner or admin to create repositories there." }, { status: 403 });
+    }
+    owner = membership.slug;
+    ownerId = membership.id;
+  }
 
   if (!name || !owner || !/^[A-Za-z0-9._-]+$/.test(name) || !/^[A-Za-z0-9._-]+$/.test(owner)) {
     return Response.json({ error: "invalid repository owner or name" }, { status: 400 });
   }
 
-  // TODO: for org repos, verify org membership and create permission with auth.inds.space.
-  if (ownerType === "user" && ownerId !== principal.id) {
-    return Response.json({ error: "cannot create a repository for another user" }, { status: 403 });
-  }
-
   const artifactName = `${owner.toLowerCase()}--${name.toLowerCase()}`;
-  const created = await env.ARTIFACTS.create(artifactName, {
+  await env.ARTIFACTS.create(artifactName, {
     description: body.description ?? "",
     readOnly: false,
     setDefaultBranch: "main"
@@ -72,19 +89,41 @@ export async function createRepo(request: Request, env: Env): Promise<Response> 
 
 export async function listRepos(request: Request, env: Env): Promise<Response> {
   const principal = await authenticate(request, env);
-  const statement = principal
-    ? env.DB.prepare(
-        `SELECT DISTINCT r.* FROM repositories r
-         LEFT JOIN repository_access a ON a.repo_id = r.id
-         WHERE r.visibility = 'public' OR r.owner_id = ?1 OR (a.subject_type = 'user' AND a.subject_id = ?1)
-         ORDER BY r.updated_at DESC LIMIT 100`
-      ).bind(principal.id)
-    : env.DB.prepare(
-        `SELECT * FROM repositories WHERE visibility = 'public'
-         ORDER BY updated_at DESC LIMIT 100`
-      );
 
-  const rows = await statement.all<RepoRow>();
+  if (!principal) {
+    const rows = await env.DB.prepare(
+      `SELECT * FROM repositories WHERE visibility = 'public'
+       ORDER BY updated_at DESC LIMIT 100`
+    ).all<RepoRow>();
+    return Response.json({ repositories: rows.results });
+  }
+
+  if (principal.roles.includes("admin") || principal.permissions.includes("*")) {
+    const rows = await env.DB.prepare(
+      "SELECT * FROM repositories ORDER BY updated_at DESC LIMIT 100"
+    ).all<RepoRow>();
+    return Response.json({ repositories: rows.results });
+  }
+
+  const orgIds = principal.organizations.map((org) => org.id);
+  const params: unknown[] = [principal.id];
+  let orgClause = "";
+  if (orgIds.length) {
+    const placeholders = orgIds.map((_, index) => `?${index + 2}`).join(",");
+    orgClause = ` OR (r.owner_type = 'org' AND r.owner_id IN (${placeholders}))`;
+    params.push(...orgIds);
+  }
+
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT r.* FROM repositories r
+     LEFT JOIN repository_access a ON a.repo_id = r.id
+     WHERE r.visibility = 'public'
+       OR (r.owner_type = 'user' AND r.owner_id = ?1)
+       OR (a.subject_type = 'user' AND a.subject_id = ?1)
+       ${orgClause}
+     ORDER BY r.updated_at DESC LIMIT 100`
+  ).bind(...params).all<RepoRow>();
+
   return Response.json({ repositories: rows.results });
 }
 

@@ -106,7 +106,7 @@ export async function listRepos(request: Request, env: Env): Promise<Response> {
   }
 
   const orgIds = principal.organizations.map((org) => org.id);
-  const params: unknown[] = [principal.id];
+  const params: string[] = [principal.id];
   let orgClause = "";
   if (orgIds.length) {
     const placeholders = orgIds.map((_, index) => `?${index + 2}`).join(",");

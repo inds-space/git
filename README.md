@@ -38,20 +38,55 @@ git push origin main
 
 The long-lived credential is an Auth API key. The forge mints a separate five-minute Artifacts read/write token for each Git operation, so Artifacts credentials are never user credentials.
 
+## CI
+
+Add `.inds/ci.yml` to a repository:
+
+```yaml
+runner: sandbox        # optional: sandbox (default) or container
+
+on:                    # optional; defaults to push and pull_request
+  - push
+  - pull_request
+
+jobs:
+  test:
+    run:
+      - npm ci
+      - npm test
+    secrets: [NPM_TOKEN]   # optional repository secrets for this job
+    artifacts: [dist/]     # optional paths uploaded as a .tar.gz
+    timeout: 20            # optional minutes, 1-60
+```
+
+Jobs run in parallel, each in a fresh Linux sandbox that is destroyed afterwards. `sandbox` is Node.js 24 and Git on a `standard-1` instance; `container` adds a full build toolchain (compilers, Python, jq, …) on `standard-3`. The sandbox clones from the forge through a gateway in the Worker, so no Git credential enters it. Logs and artifacts go to R2.
+
+This is not GitHub Actions: no marketplace, matrices or self-hosted runners. Unknown keys are rejected.
+
+## API
+
+See [docs/API.md](docs/API.md).
+
 ## Development
+
+Requires Node.js 24. Deploying (and `wrangler deploy --dry-run`) also needs Docker, to build the CI runner images in `ci/`.
 
 ```bash
 npm install
-npx wrangler types
-npm run check
+npm run check   # wrangler types + tsc
+npm test        # node --test; uses the local git binary
 npm run dev
 ```
 
-Apply the D1 schema locally:
+The tests drive the Git layer (packfiles, ref discovery, merges, pushes) against real Git through `git http-backend`.
+
+Apply the D1 migrations locally:
 
 ```bash
-npx wrangler d1 execute git-forge --local --file=./schema.sql
+npx wrangler d1 migrations apply git-forge --local
 ```
+
+`migrations/0001_initial.sql` is the original schema and is idempotent, so applying the migrations to the existing database only adds `0002` onwards.
 
 ### Required secret
 
@@ -66,3 +101,10 @@ There is intentionally no Auth client secret in the forge. Identity validation u
 ## Deployment gate
 
 Do not deploy `git.inds.space` until the matching Auth integration routes have passed the Auth repository's checks and are deployed first.
+
+Forge deploy order once Auth is live and smoke-tested:
+
+1. `npx wrangler secret put FORGE_MASTER_KEY`
+2. `npx wrangler d1 migrations apply git-forge --remote`
+3. `npx wrangler deploy` (builds and pushes the runner images; needs Docker)
+4. Test public clone, private clone, push, a PR merge, and a CI run end to end.

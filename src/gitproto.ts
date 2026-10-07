@@ -52,6 +52,9 @@ function remoteHeaders(remote: GitRemote, extra: Record<string, string> = {}): H
   return new Headers({ authorization: `Bearer ${remote.token}`, "user-agent": AGENT, ...extra });
 }
 
+/** Branches, tags, and the pull request heads the forge maintains. */
+const TRACKED_REF = /^refs\/(heads|tags|pull)\//;
+
 export function parseV0Advertisement(buffer: Uint8Array): RefAdvertisement | "v2" {
   const result: RefAdvertisement = { head: null, refs: new Map(), peeled: new Map() };
   let first = true;
@@ -78,7 +81,7 @@ export function parseV0Advertisement(buffer: Uint8Array): RefAdvertisement | "v2
     if (name === "capabilities^{}") continue;
     if (name.endsWith("^{}")) {
       result.peeled.set(name.slice(0, -3), oid);
-    } else if (name.startsWith("refs/heads/") || name.startsWith("refs/tags/")) {
+    } else if (TRACKED_REF.test(name)) {
       result.refs.set(name, oid);
     } else if (name === "HEAD" && !result.head) {
       // Without a symref capability, infer HEAD later from matching branch tips.
@@ -108,7 +111,7 @@ export function parseV2LsRefs(buffer: Uint8Array): RefAdvertisement {
       if (attribute.startsWith("symref-target:") && name === "HEAD") result.head = attribute.slice(14);
       if (attribute.startsWith("peeled:")) result.peeled.set(name, attribute.slice(7));
     }
-    if (name.startsWith("refs/heads/") || name.startsWith("refs/tags/")) result.refs.set(name, oid);
+    if (TRACKED_REF.test(name)) result.refs.set(name, oid);
   }
   return result;
 }
@@ -130,6 +133,7 @@ export async function listRefs(remote: GitRemote): Promise<RefAdvertisement> {
     pktLine("ref-prefix HEAD\n"),
     pktLine("ref-prefix refs/heads/\n"),
     pktLine("ref-prefix refs/tags/\n"),
+    pktLine("ref-prefix refs/pull/\n"),
     FLUSH_PKT,
   ]);
   const lsRefs = await fetch(`${remote.url}/git-upload-pack`, {

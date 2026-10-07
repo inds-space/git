@@ -1,35 +1,86 @@
-import { compare, deleteBranch, getBlob, getCommit, getRaw, getTree, listBranches, listCommits } from "./browse.ts";
-import { cancelRun, commitStatus, createRun, getJobArtifact, getJobLog, getRun, listRuns, rerun } from "./ci/api.ts";
+import { createDeployKey, deleteCollaborator, deleteDeployKey, listCollaborators, listDeployKeys, putCollaborator } from "./access.ts";
+import {
+  compare, createBranch, createCommit, deleteBranch, deleteContents, getArchive, getBlame, getBlob, getCommit,
+  getFileHistory, getRaw, getTree, listBranches, listCommits, putContents,
+} from "./browse.ts";
+import {
+  createRepoHook, deleteRepoHook, listAgents, listRepoHooks, pingRepoHook, repoHookDeliveries, updateRepoHook,
+} from "./hooks.ts";
 import { fail } from "./http.ts";
-import { createPull, getPull, listPulls, mergePull, pullCommits, pullFiles, pullMergeability, updatePull } from "./pulls.ts";
-import { deleteRepo, getRepo, loadRepoContext, updateRepo } from "./repos.ts";
-import { deleteSecret, listSecrets, putSecret, setRunner } from "./settings.ts";
+import { getOverlaps } from "./overlaps.ts";
+import { star, stargazers, starStatus, unstar } from "./profiles.ts";
+import {
+  addPullComment, createPull, createReview, getPull, listPulls, mergePull, pullCommits, pullFiles, pullMergeability,
+  requestAgentReview, updatePull,
+} from "./pulls.ts";
+import {
+  createRelease, deleteAsset, deleteRelease, downloadAsset, getRelease, getReleaseByTag, latestRelease, listReleases,
+  updateRelease, uploadAsset,
+} from "./releases.ts";
+import { deleteRepo, forkRepo, getRepo, listForks, loadRepoContext, updateRepo } from "./repos.ts";
+import { indexStatus, reindex, searchRepoCode, searchRepoSemantic } from "./search/index.ts";
 import { addComment, createThread, deleteComment, getThread, listThreads, updateComment, updateThread } from "./threads.ts";
 import type { Env, RepoContext } from "./types.ts";
 import { deleteWikiPage, getWikiPage, listWikiPages, putWikiPage } from "./wiki.ts";
+import { closeWorkspace, createWorkspaceRoute, getWorkspace, listWorkspaces, workspaceToken } from "./workspaces.ts";
 
 type Handler = (ctx: RepoContext, ...params: string[]) => Promise<Response>;
 type Route = [method: string, pattern: string, handler: Handler];
 
 // Patterns are matched against the path after /api/repos/:owner/:name.
-// ":x" captures one segment.
+// ":x" captures one segment; earlier routes win when several match.
 const routes: Route[] = [
   ["GET", "", getRepo],
   ["PATCH", "", updateRepo],
   ["DELETE", "", deleteRepo],
-  ["PUT", "/settings/runner", setRunner],
-  ["GET", "/secrets", listSecrets],
-  ["PUT", "/secrets/:name", putSecret],
-  ["DELETE", "/secrets/:name", deleteSecret],
+  ["GET", "/forks", listForks],
+  ["POST", "/forks", forkRepo],
+  ["GET", "/star", starStatus],
+  ["PUT", "/star", star],
+  ["DELETE", "/star", unstar],
+  ["GET", "/stargazers", stargazers],
+
+  ["GET", "/collaborators", listCollaborators],
+  ["PUT", "/collaborators/:username", putCollaborator],
+  ["DELETE", "/collaborators/:username", deleteCollaborator],
+  ["GET", "/keys", listDeployKeys],
+  ["POST", "/keys", createDeployKey],
+  ["DELETE", "/keys/:id", deleteDeployKey],
+  ["GET", "/hooks", listRepoHooks],
+  ["POST", "/hooks", createRepoHook],
+  ["PATCH", "/hooks/:id", updateRepoHook],
+  ["DELETE", "/hooks/:id", deleteRepoHook],
+  ["GET", "/hooks/:id/deliveries", repoHookDeliveries],
+  ["POST", "/hooks/:id/ping", pingRepoHook],
+
+  ["GET", "/agents", listAgents],
+  ["GET", "/workspaces", listWorkspaces],
+  ["POST", "/workspaces", createWorkspaceRoute],
+  ["GET", "/workspaces/:id", getWorkspace],
+  ["POST", "/workspaces/:id/token", workspaceToken],
+  ["POST", "/workspaces/:id/close", closeWorkspace],
+  ["GET", "/overlaps", getOverlaps],
 
   ["GET", "/branches", listBranches],
+  ["POST", "/branches", createBranch],
   ["DELETE", "/branches", deleteBranch],
   ["GET", "/tree", getTree],
   ["GET", "/blob", getBlob],
   ["GET", "/raw", getRaw],
+  ["GET", "/history", getFileHistory],
+  ["GET", "/blame", getBlame],
+  ["GET", "/archive", getArchive],
+  ["PUT", "/contents", putContents],
+  ["DELETE", "/contents", deleteContents],
   ["GET", "/commits", listCommits],
+  ["POST", "/commits", createCommit],
   ["GET", "/commits/:sha", getCommit],
   ["GET", "/compare", compare],
+
+  ["GET", "/search/code", searchRepoCode],
+  ["GET", "/search/semantic", searchRepoSemantic],
+  ["GET", "/search/status", indexStatus],
+  ["POST", "/search/reindex", reindex],
 
   ["GET", "/issues", (ctx) => listThreads(ctx, "issue", ["open", "closed"])],
   ["POST", "/issues", (ctx) => createThread(ctx, "issue")],
@@ -55,23 +106,27 @@ const routes: Route[] = [
   ["GET", "/pulls/:n/commits", pullCommits],
   ["GET", "/pulls/:n/mergeability", pullMergeability],
   ["POST", "/pulls/:n/merge", mergePull],
-  ["POST", "/pulls/:n/comments", (ctx, n) => addComment(ctx, "pull", n)],
+  ["POST", "/pulls/:n/reviews", createReview],
+  ["POST", "/pulls/:n/agent-review", requestAgentReview],
+  ["POST", "/pulls/:n/comments", addPullComment],
   ["PATCH", "/pulls/:n/comments/:id", (ctx, n, id) => updateComment(ctx, "pull", n, id)],
   ["DELETE", "/pulls/:n/comments/:id", (ctx, n, id) => deleteComment(ctx, "pull", n, id)],
+
+  ["GET", "/releases", listReleases],
+  ["POST", "/releases", createRelease],
+  ["GET", "/releases/latest", latestRelease],
+  ["GET", "/releases/tags/:tag", getReleaseByTag],
+  ["GET", "/releases/:id", getRelease],
+  ["PATCH", "/releases/:id", updateRelease],
+  ["DELETE", "/releases/:id", deleteRelease],
+  ["GET", "/releases/:id/assets/:name", downloadAsset],
+  ["PUT", "/releases/:id/assets/:name", uploadAsset],
+  ["DELETE", "/releases/:id/assets/:name", deleteAsset],
 
   ["GET", "/wiki", listWikiPages],
   ["GET", "/wiki/:slug", getWikiPage],
   ["PUT", "/wiki/:slug", putWikiPage],
   ["DELETE", "/wiki/:slug", deleteWikiPage],
-
-  ["GET", "/ci/runs", listRuns],
-  ["POST", "/ci/runs", createRun],
-  ["GET", "/ci/runs/:id", getRun],
-  ["POST", "/ci/runs/:id/cancel", cancelRun],
-  ["POST", "/ci/runs/:id/rerun", rerun],
-  ["GET", "/ci/runs/:id/jobs/:job/log", getJobLog],
-  ["GET", "/ci/runs/:id/jobs/:job/artifact", getJobArtifact],
-  ["GET", "/ci/status/:sha", commitStatus],
 ];
 
 const compiled = routes.map(([method, pattern, handler]) => {

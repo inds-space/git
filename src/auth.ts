@@ -62,6 +62,11 @@ export function authenticate(request: Request, env: Env, exec?: ExecutionContext
   return pending;
 }
 
+/** Reuse an already-resolved principal for an internal request (MCP tool calls). */
+export function primeAuth(request: Request, principal: AuthPrincipal | null): void {
+  cache.set(request, Promise.resolve(principal));
+}
+
 async function resolvePrincipal(request: Request, env: Env, exec?: ExecutionContext): Promise<AuthPrincipal | null> {
   const credential = credentialFromRequest(request);
   if (credential?.startsWith(REPO_TOKEN_PREFIX)) return principalFromRepoToken(env, credential, exec);

@@ -211,7 +211,7 @@ function tarStream(entries: AsyncGenerator<ArchiveEntry>, root: string, mtime: D
       }
     },
   });
-  return raw.pipeThrough(new CompressionStream("gzip"));
+  return raw.pipeThrough(new CompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>);
 }
 
 /** Stream an archive of `tree`, with every path under `root/`. */

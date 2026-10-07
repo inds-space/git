@@ -207,7 +207,8 @@ export async function diffTrees(
   reader: ObjectReader,
   oldTree: string | null,
   newTree: string | null,
-  maxFiles = 3000
+  maxFiles = 3000,
+  renames = true
 ): Promise<{ files: FileChange[]; truncated: boolean }> {
   const files: FileChange[] = [];
   let truncated = false;
@@ -252,7 +253,7 @@ export async function diffTrees(
   };
 
   await walk(oldTree, newTree, "");
-  return { files: truncated ? files : await detectRenames(reader, files), truncated };
+  return { files: truncated || !renames ? files : await detectRenames(reader, files), truncated };
 }
 
 export interface FilePatch extends FileChange {

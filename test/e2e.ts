@@ -15,7 +15,20 @@ import { execFile } from "node:child_process";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PORT = 8787;
-const BASE = `http://localhost:${PORT}`;
+// Live mode: E2E_BASE (deployed test Worker), E2E_GATE (its TEST_GATE) and
+// E2E_SINK (a webhook sink Worker) instead of a local runtime.
+const LIVE = !!process.env.E2E_BASE;
+const BASE = process.env.E2E_BASE ?? `http://localhost:${PORT}`;
+const GATE = process.env.E2E_GATE ?? "";
+const SINK = process.env.E2E_SINK ?? "";
+const R = LIVE ? `demo${Date.now().toString(36)}` : "demo";
+
+/** fetch with the test gate for requests to the forge. */
+function gfetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers as HeadersInit | undefined);
+  if (GATE && input.startsWith(BASE)) headers.set("x-test-gate", GATE);
+  return fetch(input, { ...init, headers });
+}
 const ALICE = "alice-token";
 const BOB = "bob-token";
 const CAROL = "carol-token";
@@ -26,7 +39,7 @@ let state: string;
 let work: string;
 
 async function api(token: string | null, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
-  const response = await fetch(`${BASE}${path}`, {
+  const response = await gfetch(`${BASE}${path}`, {
     method,
     headers: {
       ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -52,7 +65,10 @@ async function ok(token: string | null, method: string, path: string, body?: unk
 }
 
 function cloneUrl(token: string, path: string): string {
-  return `http://x:${token}@localhost:${PORT}/${path}.git`;
+  const url = new URL(`${BASE}/${path}.git`);
+  url.username = GATE || "x";
+  url.password = token;
+  return url.toString();
 }
 
 const run = promisify(execFile);
@@ -83,13 +99,31 @@ async function eventually<T>(fn: () => Promise<T | null | undefined | false>, wh
 }
 
 // Webhook receiver.
-const deliveries: Array<{ event: string; signature: string; body: string; payload: any }> = [];
+type Delivery = { event: string; signature: string; body: string; payload: any };
+const deliveries: Delivery[] = [];
+let sinkCursor = 0;
+
+async function allDeliveries(): Promise<Delivery[]> {
+  if (!LIVE) return deliveries;
+  const rows = await (await fetch(`${SINK}/deliveries?since=${sinkCursor}`, { headers: { "x-test-gate": GATE } })).json() as Array<{ id: number; event: string; signature: string; body: string }>;
+  for (const row of rows) {
+    sinkCursor = Math.max(sinkCursor, row.id);
+    deliveries.push({ event: row.event, signature: row.signature, body: row.body, payload: JSON.parse(row.body) });
+  }
+  return deliveries;
+}
 let receiver: Server;
 let receiverUrl: string;
 
 before(async () => {
   state = mkdtempSync(join(tmpdir(), "forge-e2e-"));
   work = mkdtempSync(join(tmpdir(), "forge-e2e-work-"));
+  if (LIVE) {
+    receiverUrl = `${SINK}/hook`;
+    await allDeliveries();
+    deliveries.length = 0;
+    return;
+  }
   emulator = spawn(process.execPath, [join(ROOT, "test/emulator/artifacts-server.ts"), "8790", join(state, "artifacts")], { stdio: ["ignore", "inherit", "inherit"] });
 
   receiver = createServer((req, res) => {
@@ -118,7 +152,7 @@ before(async () => {
     worker.kill();
     emulator.kill();
   });
-  await eventually(async () => (await fetch(`${BASE}/health`).catch(() => null))?.ok, "wrangler dev", 60000).catch((error) => {
+  await eventually(async () => (await gfetch(`${BASE}/health`).catch(() => null))?.ok, "wrangler dev", 60000).catch((error) => {
     console.error(log);
     throw error;
   });
@@ -126,7 +160,7 @@ before(async () => {
 });
 
 after(() => {
-  writeFileSync(join(ROOT, ".wrangler/e2e-worker.log"), (globalThis as any).workerLog?.() ?? "");
+  if (!LIVE) writeFileSync(join(ROOT, ".wrangler/e2e-worker.log"), (globalThis as any).workerLog?.() ?? "");
   worker?.kill();
   emulator?.kill();
   receiver?.close();
@@ -141,23 +175,23 @@ describe("forge end to end", () => {
   let mainSha = "";
 
   test("create a repository with a README and browse it", async () => {
-    const created = await api(ALICE, "POST", "/api/repos", { name: "demo", description: "Demo repo", readme: true, visibility: "public" });
+    const created = await api(ALICE, "POST", "/api/repos", { name: R, description: "Demo repo", readme: true, visibility: "public" });
     assert.equal(created.status, 201, created.text);
-    const repo = await ok(ALICE, "GET", "/api/repos/alice/demo");
+    const repo = await ok(ALICE, "GET", `/api/repos/alice/${R}`);
     assert.equal(repo.repository.default_branch, "main");
     assert.equal(repo.permission, "admin");
-    const tree = await ok(ALICE, "GET", "/api/repos/alice/demo/tree");
+    const tree = await ok(ALICE, "GET", `/api/repos/alice/${R}/tree`);
     assert.deepEqual(tree.entries.map((entry: any) => entry.name), ["README.md"]);
     assert.equal(tree.readme, "README.md");
-    const blob = await ok(ALICE, "GET", "/api/repos/alice/demo/blob?path=README.md");
-    assert.match(blob.content, /# demo/);
+    const blob = await ok(ALICE, "GET", `/api/repos/alice/${R}/blob?path=README.md`);
+    assert.match(blob.content, new RegExp(`# ${R}`));
     // Public repositories are readable anonymously; unknown ones are 404.
-    assert.equal((await api(null, "GET", "/api/repos/alice/demo")).status, 200);
+    assert.equal((await api(null, "GET", `/api/repos/alice/${R}`)).status, 200);
     assert.equal((await api(null, "GET", "/api/repos/alice/nope")).status, 404);
   });
 
   test("clone and push over Smart HTTP", async () => {
-    await sh(work, "clone", "-q", cloneUrl(ALICE, "alice/demo"), "demo");
+    await sh(work, "clone", "-q", cloneUrl(ALICE, `alice/${R}`), "demo");
     const dir = join(work, "demo");
     await sh(dir, "config", "user.name", "Alice");
     await sh(dir, "config", "user.email", "alice@example.com");
@@ -167,24 +201,24 @@ describe("forge end to end", () => {
     await sh(dir, "commit", "-q", "-m", "Add app and notes");
     await sh(dir, "push", "-q", "origin", "main");
     mainSha = await sh(dir, "rev-parse", "HEAD");
-    const commits = await ok(ALICE, "GET", "/api/repos/alice/demo/commits");
+    const commits = await ok(ALICE, "GET", `/api/repos/alice/${R}/commits`);
     assert.equal(commits.commits[0].sha, mainSha);
     assert.equal(commits.commits.length, 2);
     // Anonymous push is refused; Carol (no access) cannot push either.
     await sh(dir, "commit", "-q", "--allow-empty", "-m", "empty");
-    const denied = await gitFails(dir, "push", "-q", cloneUrl(CAROL, "alice/demo"), "main");
+    const denied = await gitFails(dir, "push", "-q", cloneUrl(CAROL, `alice/${R}`), "main");
     assert.match(denied, /403|denied|Write access/i);
     await sh(dir, "reset", "-q", "--hard", "HEAD~1");
   });
 
   test("web edits: create, update, multi-file commit, branch", async () => {
-    const created = await api(ALICE, "PUT", "/api/repos/alice/demo/contents", { path: "docs/guide.md", content: "# Guide\n" });
+    const created = await api(ALICE, "PUT", `/api/repos/alice/${R}/contents`, { path: "docs/guide.md", content: "# Guide\n" });
     assert.equal(created.status, 201, created.text);
-    const blob = await ok(ALICE, "GET", "/api/repos/alice/demo/blob?path=docs/guide.md");
+    const blob = await ok(ALICE, "GET", `/api/repos/alice/${R}/blob?path=docs/guide.md`);
     // Updating without the current blob sha is refused.
-    assert.equal((await api(ALICE, "PUT", "/api/repos/alice/demo/contents", { path: "docs/guide.md", content: "x" })).status, 409);
-    await ok(ALICE, "PUT", "/api/repos/alice/demo/contents", { path: "docs/guide.md", content: "# Guide\n\nMore.\n", sha: blob.sha, message: "Expand guide" });
-    const commit = await ok(ALICE, "POST", "/api/repos/alice/demo/commits", {
+    assert.equal((await api(ALICE, "PUT", `/api/repos/alice/${R}/contents`, { path: "docs/guide.md", content: "x" })).status, 409);
+    await ok(ALICE, "PUT", `/api/repos/alice/${R}/contents`, { path: "docs/guide.md", content: "# Guide\n\nMore.\n", sha: blob.sha, message: "Expand guide" });
+    const commit = await ok(ALICE, "POST", `/api/repos/alice/${R}/commits`, {
       branch: "main",
       message: "Rename notes and add a script",
       changes: [
@@ -193,84 +227,84 @@ describe("forge end to end", () => {
         { path: "run.sh", content: "#!/bin/sh\necho hi\n", executable: true },
       ],
     });
-    const detail = await ok(ALICE, "GET", `/api/repos/alice/demo/commits/${commit.commit}`);
+    const detail = await ok(ALICE, "GET", `/api/repos/alice/${R}/commits/${commit.commit}`);
     const renamed = detail.files.find((file: any) => file.path === "docs/notes.txt");
     assert.equal(renamed.status, "renamed");
     assert.equal(renamed.oldPath, "notes.txt");
-    await ok(ALICE, "POST", "/api/repos/alice/demo/branches", { name: "feature/greeting", from: "main" });
-    const branches = await ok(ALICE, "GET", "/api/repos/alice/demo/branches");
+    await ok(ALICE, "POST", `/api/repos/alice/${R}/branches`, { name: "feature/greeting", from: "main" });
+    const branches = await ok(ALICE, "GET", `/api/repos/alice/${R}/branches`);
     assert.deepEqual(branches.branches.map((branch: any) => branch.name).sort(), ["feature/greeting", "main"]);
     // A read-only token cannot write.
-    assert.equal((await api("alice-readonly", "POST", "/api/repos/alice/demo/branches", { name: "nope" })).status, 403);
+    assert.equal((await api("alice-readonly", "POST", `/api/repos/alice/${R}/branches`, { name: "nope" })).status, 403);
   });
 
   test("file history, blame and archives", async () => {
-    const history = await ok(ALICE, "GET", "/api/repos/alice/demo/history?path=docs/notes.txt");
+    const history = await ok(ALICE, "GET", `/api/repos/alice/${R}/history?path=docs/notes.txt`);
     assert.deepEqual(history.commits.map((commit: any) => commit.status), ["renamed", "added"]);
     assert.equal(history.commits[1].path, "notes.txt");
-    const blame = await ok(ALICE, "GET", "/api/repos/alice/demo/blame?path=app.ts");
+    const blame = await ok(ALICE, "GET", `/api/repos/alice/${R}/blame?path=app.ts`);
     assert.equal(blame.lines, 3);
     assert.equal(blame.ranges[0].commit, mainSha);
-    const zip = await fetch(`${BASE}/api/repos/alice/demo/archive?format=zip`);
+    const zip = await gfetch(`${BASE}/api/repos/alice/${R}/archive?format=zip`);
     assert.equal(zip.status, 200);
     const bytes = new Uint8Array(await zip.arrayBuffer());
     assert.deepEqual([...bytes.slice(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
     const zipPath = join(work, "demo.zip");
     writeFileSync(zipPath, bytes);
     const listing = execFileSync("python3", ["-c", "import sys,zipfile;print('\\n'.join(sorted(zipfile.ZipFile(sys.argv[1]).namelist())))", zipPath], { encoding: "utf8" });
-    assert.match(listing, /demo-main\/docs\/guide.md/);
-    const tgz = await fetch(`${BASE}/api/repos/alice/demo/archive?format=tar.gz`);
+    assert.match(listing, new RegExp(`${R}-main/docs/guide.md`));
+    const tgz = await gfetch(`${BASE}/api/repos/alice/${R}/archive?format=tar.gz`);
     const tgzPath = join(work, "demo.tgz");
     writeFileSync(tgzPath, new Uint8Array(await tgz.arrayBuffer()));
-    assert.match(execFileSync("tar", ["-tzf", tgzPath], { encoding: "utf8" }), /demo-main\/run.sh/);
+    assert.match(execFileSync("tar", ["-tzf", tgzPath], { encoding: "utf8" }), new RegExp(`${R}-main/run.sh`));
   });
 
   test("collaborators, pull requests, line comments, reviews and rebase merge", async () => {
-    await ok(ALICE, "PUT", "/api/repos/alice/demo/collaborators/bob", { permission: "write" });
-    const pullFile = await ok(BOB, "PUT", "/api/repos/alice/demo/contents", {
+    await ok(ALICE, "PUT", `/api/repos/alice/${R}/collaborators/bob`, { permission: "write" });
+    const pullFile = await ok(BOB, "PUT", `/api/repos/alice/${R}/contents`, {
       path: "app.ts", branch: "feature/greeting",
       content: "export function greet(name: string) {\n  return `hello, ${name}!`;\n}\n",
-      sha: (await ok(BOB, "GET", "/api/repos/alice/demo/blob?path=app.ts&ref=feature/greeting")).sha,
+      sha: (await ok(BOB, "GET", `/api/repos/alice/${R}/blob?path=app.ts&ref=feature/greeting`)).sha,
     });
     assert.ok(pullFile.commit);
-    const pr = await ok(BOB, "POST", "/api/repos/alice/demo/pulls", { title: "Friendlier greeting", body: "Adds punctuation", head: "feature/greeting", base: "main" });
+    const pr = await ok(BOB, "POST", `/api/repos/alice/${R}/pulls`, { title: "Friendlier greeting", body: "Adds punctuation", head: "feature/greeting", base: "main" });
     const number = pr.item.number;
-    const files = await ok(BOB, "GET", `/api/repos/alice/demo/pulls/${number}/files`);
+    const files = await ok(BOB, "GET", `/api/repos/alice/${R}/pulls/${number}/files`);
     assert.deepEqual(files.files.map((file: any) => file.path), ["app.ts"]);
-    const mergeable = await ok(ALICE, "GET", `/api/repos/alice/demo/pulls/${number}/mergeability`);
+    const mergeable = await ok(ALICE, "GET", `/api/repos/alice/${R}/pulls/${number}/mergeability`);
     assert.equal(mergeable.mergeable, true);
-    await ok(ALICE, "POST", `/api/repos/alice/demo/pulls/${number}/reviews`, {
+    await ok(ALICE, "POST", `/api/repos/alice/${R}/pulls/${number}/reviews`, {
       state: "approved", body: "Nice", comments: [{ path: "app.ts", line: 2, body: "Love the comma" }],
     });
-    const comment = await ok(BOB, "POST", `/api/repos/alice/demo/pulls/${number}/comments`, { body: "Thanks!", inReplyTo: undefined, path: "app.ts", line: 1 });
-    await ok(ALICE, "POST", `/api/repos/alice/demo/pulls/${number}/comments`, { body: "reply", inReplyTo: comment.comment.id });
-    const detail = await ok(ALICE, "GET", `/api/repos/alice/demo/pulls/${number}`);
+    const comment = await ok(BOB, "POST", `/api/repos/alice/${R}/pulls/${number}/comments`, { body: "Thanks!", inReplyTo: undefined, path: "app.ts", line: 1 });
+    await ok(ALICE, "POST", `/api/repos/alice/${R}/pulls/${number}/comments`, { body: "reply", inReplyTo: comment.comment.id });
+    const detail = await ok(ALICE, "GET", `/api/repos/alice/${R}/pulls/${number}`);
     assert.equal(detail.reviews[0].state, "approved");
     assert.equal(detail.comments.filter((c: any) => c.path === "app.ts").length, 3);
     // Bob cannot approve his own pull request.
-    assert.equal((await api(BOB, "POST", `/api/repos/alice/demo/pulls/${number}/reviews`, { state: "approved" })).status, 422);
-    const merged = await ok(ALICE, "POST", `/api/repos/alice/demo/pulls/${number}/merge`, { method: "rebase", deleteBranch: true });
+    assert.equal((await api(BOB, "POST", `/api/repos/alice/${R}/pulls/${number}/reviews`, { state: "approved" })).status, 422);
+    const merged = await ok(ALICE, "POST", `/api/repos/alice/${R}/pulls/${number}/merge`, { method: "rebase", deleteBranch: true });
     assert.equal(merged.item.state, "merged");
     assert.equal(merged.branchDeleted, true);
-    const log = await ok(ALICE, "GET", "/api/repos/alice/demo/commits");
+    const log = await ok(ALICE, "GET", `/api/repos/alice/${R}/commits`);
     assert.equal(log.commits[0].sha, merged.sha);
     assert.equal(log.commits[0].parents.length, 1, "rebase merges are linear");
   });
 
   test("forks and pull requests from forks", async () => {
-    const fork = await api(BOB, "POST", "/api/repos/alice/demo/forks", {});
+    const fork = await api(BOB, "POST", `/api/repos/alice/${R}/forks`, {});
     assert.equal(fork.status, 201, fork.text);
     const dir = join(work, "bob-demo");
-    await sh(work, "clone", "-q", cloneUrl(BOB, "bob/demo"), "bob-demo");
+    await sh(work, "clone", "-q", cloneUrl(BOB, `bob/${R}`), "bob-demo");
     await sh(dir, "config", "user.name", "Bob");
     await sh(dir, "config", "user.email", "bob@example.com");
     await sh(dir, "checkout", "-q", "-b", "docs-typo");
     writeFileSync(join(dir, "docs/guide.md"), "# Guide\n\nMore words.\n");
     await sh(dir, "commit", "-q", "-am", "Fix guide");
     await sh(dir, "push", "-q", "origin", "docs-typo");
-    const pr = await ok(BOB, "POST", "/api/repos/alice/demo/pulls", { title: "Guide fix (fixes #1)", headRepo: "bob/demo", head: "docs-typo", base: "main" });
+    const pr = await ok(BOB, "POST", `/api/repos/alice/${R}/pulls`, { title: "Guide fix (fixes #1)", headRepo: `bob/${R}`, head: "docs-typo", base: "main" });
     const number = pr.item.number;
-    const files = await ok(ALICE, "GET", `/api/repos/alice/demo/pulls/${number}/files`);
+    const files = await ok(ALICE, "GET", `/api/repos/alice/${R}/pulls/${number}/files`);
     assert.deepEqual(files.files.map((file: any) => file.path), ["docs/guide.md"]);
     // A new push to the fork updates the pull request.
     writeFileSync(join(dir, "docs/extra.md"), "extra\n");
@@ -278,28 +312,28 @@ describe("forge end to end", () => {
     await sh(dir, "commit", "-q", "-m", "Add extra");
     await sh(dir, "push", "-q", "origin", "docs-typo");
     const head = await sh(dir, "rev-parse", "HEAD");
-    await eventually(async () => (await ok(ALICE, "GET", `/api/repos/alice/demo/pulls/${number}`)).item.head_sha === head, "fork PR head sync");
-    const merged = await ok(ALICE, "POST", `/api/repos/alice/demo/pulls/${number}/merge`, { method: "squash" });
+    await eventually(async () => (await ok(ALICE, "GET", `/api/repos/alice/${R}/pulls/${number}`)).item.head_sha === head, "fork PR head sync");
+    const merged = await ok(ALICE, "POST", `/api/repos/alice/${R}/pulls/${number}/merge`, { method: "squash" });
     assert.equal(merged.item.state, "merged");
-    const guide = await ok(ALICE, "GET", "/api/repos/alice/demo/blob?path=docs/guide.md");
+    const guide = await ok(ALICE, "GET", `/api/repos/alice/${R}/blob?path=docs/guide.md`);
     assert.match(guide.content, /More words/);
   });
 
   test("webhooks are signed", async () => {
-    const hook = await ok(ALICE, "POST", "/api/repos/alice/demo/hooks", { url: receiverUrl, events: ["push", "issue"], secret: "s3cret-s3cret-s3cret" });
-    await ok(ALICE, "PUT", "/api/repos/alice/demo/contents", { path: "hooked.txt", content: "hi\n" });
-    const delivery = await eventually(async () => deliveries.find((d) => d.event === "push" && d.payload.ref === "refs/heads/main"), "push webhook");
+    const hook = await ok(ALICE, "POST", `/api/repos/alice/${R}/hooks`, { url: receiverUrl, events: ["push", "issue"], secret: "s3cret-s3cret-s3cret" });
+    await ok(ALICE, "PUT", `/api/repos/alice/${R}/contents`, { path: "hooked.txt", content: "hi\n" });
+    const delivery = await eventually(async () => (await allDeliveries()).find((d) => d.event === "push" && d.payload.ref === "refs/heads/main"), "push webhook");
     const expected = "sha256=" + createHmac("sha256", "s3cret-s3cret-s3cret").update(delivery.body).digest("hex");
     assert.equal(delivery.signature, expected);
-    const log = await ok(ALICE, "GET", `/api/repos/alice/demo/hooks/${hook.hook.id}/deliveries`);
+    const log = await ok(ALICE, "GET", `/api/repos/alice/${R}/hooks/${hook.hook.id}/deliveries`);
     assert.ok(log.deliveries.some((d: any) => d.status === "delivered"));
   });
 
   test("agents: assignment dispatches a task with a scoped credential; the agent proposes a change", async () => {
-    await ok(ALICE, "POST", "/api/repos/alice/demo/hooks", { kind: "agent", name: "fixer", url: receiverUrl, secret: "agent-secret-agent-secret" });
-    const issue = await ok(ALICE, "POST", "/api/repos/alice/demo/issues", { title: "Greeting should wave", body: "Add a wave emoji" });
-    await ok(ALICE, "PATCH", `/api/repos/alice/demo/issues/${issue.item.number}`, { assignedAgent: "fixer" });
-    const task = await eventually(async () => deliveries.find((d) => d.event === "agent.task" && d.payload.action === "assigned"), "agent task");
+    await ok(ALICE, "POST", `/api/repos/alice/${R}/hooks`, { kind: "agent", name: "fixer", url: receiverUrl, secret: "agent-secret-agent-secret" });
+    const issue = await ok(ALICE, "POST", `/api/repos/alice/${R}/issues`, { title: "Greeting should wave", body: "Add a wave emoji" });
+    await ok(ALICE, "PATCH", `/api/repos/alice/${R}/issues/${issue.item.number}`, { assignedAgent: "fixer" });
+    const task = await eventually(async () => (await allDeliveries()).find((d) => d.event === "agent.task" && d.payload.action === "assigned"), "agent task");
     const payload = task.payload;
     assert.ok(payload.credentials.token.startsWith("inds_rt_"));
     assert.match(payload.task.instructions, /Fixes #/);
@@ -307,7 +341,7 @@ describe("forge end to end", () => {
     const token = payload.credentials.token;
 
     // The credential cannot touch the main repository, only its workspace.
-    assert.equal((await api(token, "PUT", "/api/repos/alice/demo/contents", { path: "x.txt", content: "x" })).status, 403);
+    assert.equal((await api(token, "PUT", `/api/repos/alice/${R}/contents`, { path: "x.txt", content: "x" })).status, 403);
     const dir = join(work, "agent");
     await sh(work, "clone", "-q", "--branch", workspace.branch, cloneUrl(token, workspace.repository), "agent");
     await sh(dir, "config", "user.name", "fixer");
@@ -317,56 +351,56 @@ describe("forge end to end", () => {
     await sh(dir, "commit", "-q", "-am", "Wave");
     await sh(dir, "push", "-q", "origin", workspace.branch);
 
-    const overlaps = await ok(token, "GET", `/api/repos/alice/demo/overlaps?paths=app.ts`);
+    const overlaps = await ok(token, "GET", `/api/repos/alice/${R}/overlaps?paths=app.ts`);
     assert.equal(overlaps.overlaps[0]?.kind, "workspace");
 
-    const pr = await ok(token, "POST", "/api/repos/alice/demo/pulls", {
+    const pr = await ok(token, "POST", `/api/repos/alice/${R}/pulls`, {
       title: "Wave in greeting", body: `Fixes #${issue.item.number}`, workspace: workspace.id, context: "Smallest change that satisfies the issue",
     });
     assert.equal(pr.item.agent, "fixer");
     assert.equal(pr.item.cross_repository, true);
     // Changes requested on the agent's PR wake it again, limited to its branch.
-    await ok(BOB, "POST", `/api/repos/alice/demo/pulls/${pr.item.number}/reviews`, { state: "changes_requested", body: "Use a period too" });
-    const followUp = await eventually(async () => deliveries.find((d) => d.event === "agent.task" && d.payload.action === "changes_requested"), "changes_requested task");
+    await ok(BOB, "POST", `/api/repos/alice/${R}/pulls/${pr.item.number}/reviews`, { state: "changes_requested", body: "Use a period too" });
+    const followUp = await eventually(async () => (await allDeliveries()).find((d) => d.event === "agent.task" && d.payload.action === "changes_requested"), "changes_requested task");
     assert.equal(followUp.payload.task.pull_request.number, pr.item.number);
 
-    const merged = await ok(ALICE, "POST", `/api/repos/alice/demo/pulls/${pr.item.number}/merge`, { method: "merge" });
+    const merged = await ok(ALICE, "POST", `/api/repos/alice/${R}/pulls/${pr.item.number}/merge`, { method: "merge" });
     assert.deepEqual(merged.closedIssues, [issue.item.number]);
-    const closed = await ok(ALICE, "GET", `/api/repos/alice/demo/issues/${issue.item.number}`);
+    const closed = await ok(ALICE, "GET", `/api/repos/alice/${R}/issues/${issue.item.number}`);
     assert.equal(closed.item.state, "closed");
   });
 
   test("deploy keys, archive, rename and default branch", async () => {
-    const key = await ok(ALICE, "POST", "/api/repos/alice/demo/keys", { title: "ci", permission: "read" });
-    await sh(work, "clone", "-q", cloneUrl(key.token, "alice/demo"), "via-key");
+    const key = await ok(ALICE, "POST", `/api/repos/alice/${R}/keys`, { title: "ci", permission: "read" });
+    await sh(work, "clone", "-q", cloneUrl(key.token, `alice/${R}`), "via-key");
     const dir = join(work, "via-key");
     await sh(dir, "config", "user.name", "ci");
     await sh(dir, "config", "user.email", "ci@example.com");
     await sh(dir, "commit", "-q", "--allow-empty", "-m", "nope");
     assert.match(await gitFails(dir, "push", "-q", "origin", "main"), /403|denied|Write access/i);
-    assert.equal((await api(key.token, "POST", "/api/repos/alice/demo/issues", { title: "from a key" })).status, 403);
+    assert.equal((await api(key.token, "POST", `/api/repos/alice/${R}/issues`, { title: "from a key" })).status, 403);
 
-    await ok(ALICE, "POST", "/api/repos/alice/demo/branches", { name: "trunk", from: "main" });
-    await ok(ALICE, "PATCH", "/api/repos/alice/demo", { defaultBranch: "trunk" });
-    await sh(work, "clone", "-q", cloneUrl(ALICE, "alice/demo"), "trunk-clone");
+    await ok(ALICE, "POST", `/api/repos/alice/${R}/branches`, { name: "trunk", from: "main" });
+    await ok(ALICE, "PATCH", `/api/repos/alice/${R}`, { defaultBranch: "trunk" });
+    await sh(work, "clone", "-q", cloneUrl(ALICE, `alice/${R}`), "trunk-clone");
     assert.equal(await sh(join(work, "trunk-clone"), "rev-parse", "--abbrev-ref", "HEAD"), "trunk");
 
-    await ok(ALICE, "PATCH", "/api/repos/alice/demo", { name: "demo2" });
-    assert.equal((await ok(ALICE, "GET", "/api/repos/alice/demo")).repository.name, "demo2", "old name redirects");
-    await ok(ALICE, "PATCH", "/api/repos/alice/demo2", { archived: true });
-    assert.equal((await api(ALICE, "POST", "/api/repos/alice/demo2/issues", { title: "x" })).status, 409);
-    await ok(ALICE, "PATCH", "/api/repos/alice/demo2", { archived: false, name: "demo", defaultBranch: "main" });
+    await ok(ALICE, "PATCH", `/api/repos/alice/${R}`, { name: `${R}2` });
+    assert.equal((await ok(ALICE, "GET", `/api/repos/alice/${R}`)).repository.name, `${R}2`, "old name redirects");
+    await ok(ALICE, "PATCH", `/api/repos/alice/${R}2`, { archived: true });
+    assert.equal((await api(ALICE, "POST", `/api/repos/alice/${R}2/issues`, { title: "x" })).status, 409);
+    await ok(ALICE, "PATCH", `/api/repos/alice/${R}2`, { archived: false, name: R, defaultBranch: "main" });
   });
 
   test("releases with assets", async () => {
-    const release = await ok(ALICE, "POST", "/api/repos/alice/demo/releases", { tag: "v1.0.0", name: "First", body: "Notes" });
-    const upload = await api(ALICE, "PUT", `/api/repos/alice/demo/releases/${release.release.id}/assets/hello.txt`, new TextEncoder().encode("hello asset"), { "content-type": "text/plain" });
+    const release = await ok(ALICE, "POST", `/api/repos/alice/${R}/releases`, { tag: "v1.0.0", name: "First", body: "Notes" });
+    const upload = await api(ALICE, "PUT", `/api/repos/alice/${R}/releases/${release.release.id}/assets/hello.txt`, new TextEncoder().encode("hello asset"), { "content-type": "text/plain" });
     assert.equal(upload.status, 201, upload.text);
-    const download = await fetch(`${BASE}/api/repos/alice/demo/releases/${release.release.id}/assets/hello.txt`);
+    const download = await gfetch(`${BASE}/api/repos/alice/${R}/releases/${release.release.id}/assets/hello.txt`);
     assert.equal(await download.text(), "hello asset");
-    const latest = await ok(null, "GET", "/api/repos/alice/demo/releases/latest");
+    const latest = await ok(null, "GET", `/api/repos/alice/${R}/releases/latest`);
     assert.equal(latest.release.tag, "v1.0.0");
-    const tags = await ok(ALICE, "GET", "/api/repos/alice/demo/branches");
+    const tags = await ok(ALICE, "GET", `/api/repos/alice/${R}/branches`);
     assert.ok(tags.tags.some((tag: any) => tag.name === "v1.0.0"));
   });
 
@@ -375,7 +409,7 @@ describe("forge end to end", () => {
     await sh(dir, "pull", "-q", "--rebase", "origin", "main");
     const content = Buffer.from("large binary-ish content ".repeat(1000));
     const oid = createHash("sha256").update(content).digest("hex");
-    const batch = await fetch(`${BASE}/alice/demo.git/info/lfs/objects/batch`, {
+    const batch = await gfetch(`${BASE}/alice/${R}.git/info/lfs/objects/batch`, {
       method: "POST",
       headers: { authorization: `Bearer ${ALICE}`, "content-type": "application/vnd.git-lfs+json", accept: "application/vnd.git-lfs+json" },
       body: JSON.stringify({ operation: "upload", transfers: ["basic"], objects: [{ oid, size: content.length }] }),
@@ -383,71 +417,79 @@ describe("forge end to end", () => {
     assert.equal(batch.status, 200);
     const plan = await batch.json() as any;
     const upload = plan.objects[0].actions.upload;
-    const put = await fetch(upload.href, { method: "PUT", headers: upload.header, body: new Uint8Array(content) as unknown as BodyInit });
+    const put = await gfetch(upload.href, { method: "PUT", headers: upload.header, body: new Uint8Array(content) as unknown as BodyInit });
     assert.ok(put.status < 300, `upload ${put.status}`);
     if (plan.objects[0].actions.verify) {
       const verify = plan.objects[0].actions.verify;
-      const response = await fetch(verify.href, { method: "POST", headers: { ...verify.header, "content-type": "application/vnd.git-lfs+json" }, body: JSON.stringify({ oid, size: content.length }) });
+      const response = await gfetch(verify.href, { method: "POST", headers: { ...verify.header, "content-type": "application/vnd.git-lfs+json" }, body: JSON.stringify({ oid, size: content.length }) });
       assert.ok(response.status < 300, `verify ${response.status}`);
     }
     // Commit a pointer and read the object back through the raw endpoint.
     const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${content.length}\n`;
-    await ok(ALICE, "PUT", "/api/repos/alice/demo/contents", { path: "big.bin", content: pointer });
-    const blob = await ok(ALICE, "GET", "/api/repos/alice/demo/blob?path=big.bin");
+    await ok(ALICE, "PUT", `/api/repos/alice/${R}/contents`, { path: "big.bin", content: pointer });
+    const blob = await ok(ALICE, "GET", `/api/repos/alice/${R}/blob?path=big.bin`);
     assert.equal(blob.lfs.oid, oid);
     assert.equal(blob.lfs.stored, true);
-    const raw = await fetch(`${BASE}/api/repos/alice/demo/raw?path=big.bin`);
+    const raw = await gfetch(`${BASE}/api/repos/alice/${R}/raw?path=big.bin`);
     assert.equal(Buffer.from(await raw.arrayBuffer()).equals(content), true);
   });
 
   test("code search over the default branch", async () => {
     const status = await eventually(async () => {
-      const result = await ok(ALICE, "GET", "/api/repos/alice/demo/search/status");
+      const result = await ok(ALICE, "GET", `/api/repos/alice/${R}/search/status`);
       return result.index.status === "idle" && result.files > 0 ? result : null;
     }, "search index", 60000);
     assert.ok(status.files >= 4);
-    const hits = await ok(ALICE, "GET", "/api/repos/alice/demo/search/code?q=greet");
+    const hits = await ok(ALICE, "GET", `/api/repos/alice/${R}/search/code?q=greet`);
     assert.equal(hits.results[0].path, "app.ts");
     assert.equal(hits.results[0].lines[0].line, 1);
     const global = await ok(null, "GET", "/api/search/code?q=Guide");
     assert.ok(global.results.some((result: any) => result.path === "docs/guide.md"));
-    assert.equal((await api(ALICE, "GET", "/api/repos/alice/demo/search/code?q=ab")).status, 400);
+    assert.equal((await api(ALICE, "GET", `/api/repos/alice/${R}/search/code?q=ab`)).status, 400);
+    if (LIVE) {
+      // Embeddings (Workers AI) in Vectorize become queryable after a short delay.
+      const semantic = await eventually(async () => {
+        const result = await ok(ALICE, "GET", `/api/repos/alice/${R}/search/semantic?q=${encodeURIComponent("function that says hello to a person")}`);
+        return result.results.some((hit: any) => hit.path === "app.ts") ? result : null;
+      }, "semantic search", 120000);
+      assert.match(semantic.results.find((hit: any) => hit.path === "app.ts").text, /greet/);
+    }
   });
 
   test("MCP: initialize, list tools, call tools", async () => {
     const rpc = async (method: string, params?: object, token = ALICE) => {
-      const response = await fetch(`${BASE}/mcp`, {
+      const response = await gfetch(`${BASE}/mcp`, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       });
       return { status: response.status, body: await response.json() as any };
     };
-    const unauthenticated = await fetch(`${BASE}/mcp`, { method: "POST", body: "{}" });
+    const unauthenticated = await gfetch(`${BASE}/mcp`, { method: "POST", body: "{}" });
     assert.equal(unauthenticated.status, 401);
     assert.match(unauthenticated.headers.get("www-authenticate") ?? "", /resource_metadata=/);
     const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
     assert.equal(init.body.result.protocolVersion, "2025-06-18");
     const tools = await rpc("tools/list");
     assert.ok(tools.body.result.tools.length > 25);
-    const file = await rpc("tools/call", { name: "read_file", arguments: { repo: "alice/demo", path: "app.ts" } });
+    const file = await rpc("tools/call", { name: "read_file", arguments: { repo: `alice/${R}`, path: "app.ts" } });
     assert.equal(file.body.result.isError, false);
     assert.match(file.body.result.structuredContent.content, /greet/);
-    const search = await rpc("tools/call", { name: "search_code", arguments: { repo: "alice/demo", query: "greet" } });
+    const search = await rpc("tools/call", { name: "search_code", arguments: { repo: `alice/${R}`, query: "greet" } });
     assert.equal(search.body.result.structuredContent.results[0].path, "app.ts");
-    const denied = await rpc("tools/call", { name: "create_branch", arguments: { repo: "alice/demo", name: "x" } }, CAROL);
+    const denied = await rpc("tools/call", { name: "create_branch", arguments: { repo: `alice/${R}`, name: "x" } }, CAROL);
     assert.equal(denied.body.result.isError, true);
     const metadata = await ok(null, "GET", "/.well-known/oauth-protected-resource/mcp");
     assert.deepEqual(metadata.scopes_supported, ["git:read", "git:write"]);
   });
 
   test("stars, profiles and private repositories", async () => {
-    await ok(BOB, "PUT", "/api/repos/alice/demo/star");
+    await ok(BOB, "PUT", `/api/repos/alice/${R}/star`);
     const owner = await ok(null, "GET", "/api/owners/alice");
-    assert.ok(owner.repositories.some((repo: any) => repo.name === "demo" && repo.star_count === 1));
-    await ok(ALICE, "POST", "/api/repos", { name: "secret", visibility: "private", owner: "acme", ownerType: "org" });
-    assert.equal((await api(null, "GET", "/api/repos/acme/secret")).status, 404);
-    assert.equal((await api(CAROL, "GET", "/api/repos/acme/secret")).status, 404);
-    assert.equal((await api(ALICE, "GET", "/api/repos/acme/secret")).status, 200);
+    assert.ok(owner.repositories.some((repo: any) => repo.name === R && repo.star_count === 1));
+    await ok(ALICE, "POST", "/api/repos", { name: `${R}-secret`, visibility: "private", owner: "acme", ownerType: "org" });
+    assert.equal((await api(null, "GET", `/api/repos/acme/${R}-secret`)).status, 404);
+    assert.equal((await api(CAROL, "GET", `/api/repos/acme/${R}-secret`)).status, 404);
+    assert.equal((await api(ALICE, "GET", `/api/repos/acme/${R}-secret`)).status, 200);
   });
 });

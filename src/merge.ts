@@ -4,6 +4,7 @@ import {
   buildPack,
   EMPTY_TREE_SHA,
   hashObject,
+  parseTree,
   serializeCommit,
   serializeTree,
   type GitObject,
@@ -188,4 +189,82 @@ export async function buildMergeCommit(options: {
   const sha = await hashObject(commit);
   const pack = await buildPack([...options.plan.objects, commit]);
   return { sha, pack };
+}
+
+export type RebaseResult =
+  | { status: "clean"; sha: string; pack: Uint8Array; commits: number }
+  | { status: "conflict"; commit: string; conflicts: string[] }
+  | { status: "unsupported"; reason: string };
+
+/**
+ * Replay head's commits since the merge base onto base, one by one, keeping
+ * each commit's author, date and message. History with merge commits is not
+ * rebased.
+ */
+export async function rebaseCommits(options: {
+  reader: ObjectReader;
+  baseSha: string;
+  headSha: string;
+  mergeBase: string | null;
+  committer: Identity;
+  time?: number;
+  maxCommits?: number;
+}): Promise<RebaseResult> {
+  const { reader } = options;
+  const chain = await reader.log({ ref: options.headSha, limit: (options.maxCommits ?? 250) + 1 });
+  const stop = options.mergeBase ? chain.findIndex((commit) => commit.hash === options.mergeBase) : chain.length;
+  if (stop < 0) return { status: "unsupported", reason: "too many commits to rebase" };
+  const commits = chain.slice(0, stop).reverse();
+  if (!commits.length) return { status: "unsupported", reason: "nothing to rebase" };
+  if (commits.some((commit) => commit.parents.length > 1)) {
+    return { status: "unsupported", reason: "the branch contains merge commits" };
+  }
+
+  // Later commits merge against trees written by earlier ones, which exist
+  // only in memory until the pack is pushed.
+  const written = new Map<string, GitObject>();
+  const overlay: ObjectReader = {
+    ...reader,
+    readTree: async (hash) => {
+      const object = written.get(hash);
+      return object ? parseTree(object.body) : reader.readTree(hash);
+    },
+    readBlob: async (hash) => {
+      const object = written.get(hash);
+      return object ? new Blob([new Uint8Array(object.body)]) : reader.readBlob(hash);
+    },
+    readCommit: (hash) => reader.readCommit(hash),
+    log: (opts) => reader.log(opts),
+  };
+
+  const baseCommit = await reader.readCommit(options.baseSha);
+  if (!baseCommit) throw new Error("base commit is missing");
+  let tip = options.baseSha;
+  let tipTree = baseCommit.treeHash;
+  const objects: GitObject[] = [];
+  const time = options.time ?? Math.floor(Date.now() / 1000);
+
+  for (const commit of commits) {
+    const parent = commit.parents[0] ? await reader.readCommit(commit.parents[0]) : null;
+    const merged = await mergeTrees(overlay, parent?.treeHash ?? null, tipTree, commit.treeHash);
+    if (merged.conflicts.length) return { status: "conflict", commit: commit.hash, conflicts: merged.conflicts };
+    objects.push(...merged.objects);
+    for (const object of merged.objects) written.set(await hashObject(object), object);
+    const replayed: GitObject = {
+      type: "commit",
+      body: serializeCommit({
+        tree: merged.tree,
+        parents: [tip],
+        author: commit.author,
+        authorTime: commit.authoredAt,
+        committer: options.committer,
+        time,
+        message: commit.message,
+      }),
+    };
+    objects.push(replayed);
+    tip = await hashObject(replayed);
+    tipTree = merged.tree;
+  }
+  return { status: "clean", sha: tip, pack: await buildPack(objects), commits: commits.length };
 }

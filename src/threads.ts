@@ -1,4 +1,6 @@
-import { displayName, hasPermission, requireParticipant, requirePermission } from "./auth.ts";
+import { dispatchIssue, dispatchMentions } from "./agents.ts";
+import { displayName, hasPermission, requireArea, requireParticipant, requirePermission } from "./auth.ts";
+import { emit } from "./hooks.ts";
 import { fail, json, noContent, pageParams, positiveInt, readJson, text } from "./http.ts";
 import type { AuthPrincipal, RepoContext } from "./types.ts";
 
@@ -6,6 +8,9 @@ import type { AuthPrincipal, RepoContext } from "./types.ts";
 // title, body, open/closed state and a flat list of comments.
 
 export type ThreadKind = "issue" | "discussion" | "pull";
+
+const AREA = { issue: "issues", discussion: "discussions", pull: "pulls" } as const;
+const EVENT = { issue: "issue", discussion: "discussion", pull: "pull_request" } as const;
 
 const TABLES = {
   issue: { table: "issues", comments: "issue_comments", fk: "issue_id" },
@@ -157,6 +162,7 @@ export function viewer(ctx: RepoContext, thread: { author_id: string }) {
 
 export async function createThread(ctx: RepoContext, kind: "issue" | "discussion"): Promise<Response> {
   const principal = requireParticipant(ctx);
+  requireArea(ctx, AREA[kind]);
   const body = await readJson<{ title: string; body: string; category: string }>(ctx.request);
   const columns: Record<string, string> = {
     author_id: principal.id,
@@ -173,16 +179,44 @@ export async function createThread(ctx: RepoContext, kind: "issue" | "discussion
     columns.category = category;
   }
   const item = await insertNumbered<ThreadRow>(ctx, kind, columns);
+  emit(ctx.env, ctx.exec, ctx.repo, EVENT[kind], "opened", { [EVENT[kind]]: item }, principal);
+  if (kind === "issue") {
+    ctx.exec.waitUntil(dispatchMentions(ctx.env, ctx.repo, principal, `${item.title}\n${item.body}`, { issue: item }).catch((error) => console.error("mention dispatch failed", error)));
+  }
   return json({ item }, { status: 201 });
 }
 
 /** Edit title/body or open/close. Authors may edit their own threads; writers may edit any. */
 export async function updateThread(ctx: RepoContext, kind: "issue" | "discussion", number: string): Promise<Response> {
   const principal = requireParticipant(ctx);
+  requireArea(ctx, AREA[kind]);
   const thread = await findThread(ctx, kind, number);
+  const body = await readJson<{ title: string; body: string; state: string; category: string; assignedAgent: string | null }>(ctx.request);
+
+  // Assigning an agent hands it the issue: it gets a workspace and a task.
+  if (kind === "issue" && body.assignedAgent !== undefined) {
+    requirePermission(ctx, "write");
+    if (principal.authType === "repo_token") throw fail(403, "Agents cannot assign agents");
+    const agent = body.assignedAgent ? String(body.assignedAgent).toLowerCase() : null;
+    const previous = (thread.assigned_agent as string | null) ?? null;
+    await ctx.env.DB.prepare("UPDATE issues SET assigned_agent = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2").bind(agent, thread.id).run();
+    thread.assigned_agent = agent;
+    let dispatched = null;
+    if (agent && agent !== previous) {
+      dispatched = await dispatchIssue(ctx.env, ctx.repo, thread, agent, "assigned", principal);
+      if (!dispatched) {
+        await ctx.env.DB.prepare("UPDATE issues SET assigned_agent = ?1 WHERE id = ?2").bind(previous, thread.id).run();
+        throw fail(404, `No agent named ${agent} accepts assignments here`);
+      }
+    }
+    if (Object.keys(body).length === 1) {
+      emit(ctx.env, ctx.exec, ctx.repo, "issue", agent ? "assigned" : "unassigned", { issue: thread, agent }, principal);
+      return json({ item: thread, dispatched });
+    }
+  }
+
   if (!isAuthor(principal, thread) && !canModerate(ctx)) throw fail(403, "Only the author or repository writers can edit this");
 
-  const body = await readJson<{ title: string; body: string; state: string; category: string }>(ctx.request);
   const title = body.title === undefined ? thread.title : text(body.title, "title", TITLE_MAX, { required: true });
   const content = body.body === undefined ? thread.body : text(body.body, "body", BODY_MAX);
   const state = body.state ?? thread.state;
@@ -204,11 +238,14 @@ export async function updateThread(ctx: RepoContext, kind: "issue" | "discussion
        updated_at = CURRENT_TIMESTAMP
      WHERE id = ?4 RETURNING *`
   ).bind(title, content, state, thread.id, ...(kind === "discussion" ? [category] : [])).first<ThreadRow>();
+  const action = state !== thread.state ? (state === "closed" ? "closed" : "reopened") : "edited";
+  emit(ctx.env, ctx.exec, ctx.repo, EVENT[kind], action, { [EVENT[kind]]: item }, principal);
   return json({ item });
 }
 
 export async function addComment(ctx: RepoContext, kind: ThreadKind, number: string): Promise<Response> {
   const principal = requireParticipant(ctx);
+  requireArea(ctx, AREA[kind]);
   const thread = await findThread(ctx, kind, number);
   const body = await readJson<{ body: string }>(ctx.request);
   const content = text(body.body, "body", BODY_MAX, { required: true });
@@ -221,7 +258,12 @@ export async function addComment(ctx: RepoContext, kind: ThreadKind, number: str
     ).bind(thread.id, principal.id, displayName(principal), content),
     ctx.env.DB.prepare(`UPDATE ${table} SET updated_at = CURRENT_TIMESTAMP WHERE id = ?1`).bind(thread.id),
   ]);
-  return json({ comment: (comment.results as CommentRow[])[0] }, { status: 201 });
+  const created = (comment.results as CommentRow[])[0];
+  emit(ctx.env, ctx.exec, ctx.repo, `${EVENT[kind]}_comment`, "created", { comment: created, [EVENT[kind]]: thread }, principal);
+  if (kind === "issue") {
+    ctx.exec.waitUntil(dispatchMentions(ctx.env, ctx.repo, principal, content, { issue: thread }).catch((error) => console.error("mention dispatch failed", error)));
+  }
+  return json({ comment: created }, { status: 201 });
 }
 
 async function findComment(ctx: RepoContext, kind: ThreadKind, number: string, commentId: string) {

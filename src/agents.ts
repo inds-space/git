@@ -25,7 +25,7 @@ interface PullLike extends IssueLike {
   agent: string | null;
 }
 
-const MENTION = /(?:^|[^A-Za-z0-9_`/])@([a-z0-9][a-z0-9-]{0,38})\b/g;
+const MENTION = /(?:^|[^A-Za-z0-9_`/])@([a-z0-9][a-z0-9-]{0,38})\b/gi;
 
 export function mentionedNames(text: string): string[] {
   const names = new Set<string>();

@@ -3,6 +3,9 @@
   "name": "inds-git",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-06",
+  // A CI job is one long Durable Object invocation (log streaming, masking,
+  // artifact upload), so allow more than the default 30s of CPU.
+  "limits": { "cpu_ms": 300000 },
   "observability": {
     "enabled": true,
     "logs": { "enabled": true }
@@ -17,13 +20,47 @@
     {
       "binding": "DB",
       "database_name": "git-forge",
-      "database_id": "46f3ec8f-b995-4abc-b22b-a74862d1f22b"
+      "database_id": "46f3ec8f-b995-4abc-b22b-a74862d1f22b",
+      "migrations_dir": "migrations"
     }
   ],
   "r2_buckets": [
     {
       "binding": "CI_STORAGE",
       "bucket_name": "git-ci"
+    }
+  ],
+  // CI jobs run in Linux sandboxes on Cloudflare Containers, one Durable
+  // Object (and one instance) per job. The images are the two runner profiles.
+  "containers": [
+    {
+      "class_name": "CiRunner",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "sandbox": { "dockerfile": "./ci/sandbox.Dockerfile" },
+        "toolchain": { "dockerfile": "./ci/container.Dockerfile" }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "class_name": "CiRunner",
+        "name": "CI_RUNNER"
+      }
+    ]
+  },
+  "exports": {
+    "CiRunner": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "workflows": [
+    {
+      "name": "inds-git-ci",
+      "binding": "CI_WORKFLOW",
+      "class_name": "CiWorkflow"
     }
   ],
   "assets": {
@@ -38,6 +75,7 @@
   },
   "vars": {
     "AUTH_ORIGIN": "https://auth.inds.space",
+    "FORGE_ORIGIN": "https://git.inds.space",
     "DEFAULT_CI_RUNNER": "sandbox"
   }
 }

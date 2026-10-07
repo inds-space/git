@@ -1,11 +1,16 @@
-import { canAccessRepo, authenticate, requireAuth } from "./auth";
-import type { CiRunner, Env, RepoRow } from "./types";
+import { authenticate, hasPermission, repoPermission, requireAuth, requirePermission } from "./auth.ts";
+import { isArtifactsError } from "./artifacts.ts";
+import { fail, json, noContent, readJson, text } from "./http.ts";
+import type { CiRunner, Env, RepoContext, RepoRow } from "./types.ts";
 
 export async function findRepo(env: Env, owner: string, name: string): Promise<RepoRow | null> {
   return env.DB.prepare(
     "SELECT * FROM repositories WHERE owner_slug = ?1 AND name = ?2"
   ).bind(owner, name).first<RepoRow>();
 }
+
+// Owner segments that collide with Worker routes.
+const RESERVED_OWNERS = new Set(["api"]);
 
 function orgCanCreate(role: string): boolean {
   return role.split(",").map((item) => item.trim()).some((item) => item === "owner" || item === "admin");
@@ -51,13 +56,38 @@ export async function createRepo(request: Request, env: Env): Promise<Response> 
   if (!name || !owner || !/^[A-Za-z0-9._-]+$/.test(name) || !/^[A-Za-z0-9._-]+$/.test(owner)) {
     return Response.json({ error: "invalid repository owner or name" }, { status: 400 });
   }
+  if (name.length > 100 || name.startsWith(".") || name.toLowerCase().endsWith(".git") || name.includes("--")) {
+    return Response.json({ error: "Repository names must be at most 100 characters, cannot start with '.', end with '.git', or contain '--'." }, { status: 400 });
+  }
+  if (RESERVED_OWNERS.has(owner.toLowerCase())) {
+    return Response.json({ error: `'${owner}' is reserved and cannot own repositories.` }, { status: 400 });
+  }
+  if (ciRunner !== "sandbox" && ciRunner !== "container") {
+    return Response.json({ error: "ciRunner must be sandbox or container" }, { status: 400 });
+  }
+  if (visibility !== "public" && visibility !== "private") {
+    return Response.json({ error: "visibility must be public or private" }, { status: 400 });
+  }
+  const description = typeof body.description === "string" ? body.description.trim().slice(0, 350) : "";
+
+  const existing = await env.DB.prepare(
+    "SELECT id FROM repositories WHERE lower(owner_slug) = lower(?1) AND lower(name) = lower(?2)"
+  ).bind(owner, name).first();
+  if (existing) return Response.json({ error: "A repository with that name already exists." }, { status: 409 });
 
   const artifactName = `${owner.toLowerCase()}--${name.toLowerCase()}`;
-  await env.ARTIFACTS.create(artifactName, {
-    description: body.description ?? "",
-    readOnly: false,
-    setDefaultBranch: "main"
-  });
+  try {
+    await env.ARTIFACTS.create(artifactName, {
+      description,
+      readOnly: false,
+      setDefaultBranch: "main"
+    });
+  } catch (error) {
+    if (isArtifactsError(error, "ALREADY_EXISTS")) {
+      return Response.json({ error: "A repository with that name already exists." }, { status: 409 });
+    }
+    throw error;
+  }
 
   try {
     const result = await env.DB.prepare(
@@ -71,7 +101,7 @@ export async function createRepo(request: Request, env: Env): Promise<Response> 
       owner,
       name,
       artifactName,
-      body.description ?? "",
+      description,
       visibility,
       "main",
       ciRunner
@@ -79,7 +109,7 @@ export async function createRepo(request: Request, env: Env): Promise<Response> 
 
     return Response.json({
       repository: result,
-      cloneUrl: `https://git.inds.space/${owner}/${name}.git`
+      cloneUrl: cloneUrl(env, result!)
     }, { status: 201 });
   } catch (error) {
     await env.ARTIFACTS.delete(artifactName).catch(() => undefined);
@@ -127,16 +157,83 @@ export async function listRepos(request: Request, env: Env): Promise<Response> {
   return Response.json({ repositories: rows.results });
 }
 
-export async function getRepo(request: Request, env: Env, owner: string, name: string): Promise<Response> {
+export function forgeOrigin(env: Env): string {
+  return (env.FORGE_ORIGIN || "https://git.inds.space").replace(/\/$/, "");
+}
+
+export function cloneUrl(env: Env, repo: RepoRow): string {
+  return `${forgeOrigin(env)}/${repo.owner_slug}/${repo.name}.git`;
+}
+
+/**
+ * Load a repository plus the caller's identity and effective permission.
+ * Repositories the caller cannot read are reported as missing.
+ */
+export async function loadRepoContext(
+  request: Request,
+  env: Env,
+  exec: ExecutionContext,
+  owner: string,
+  name: string
+): Promise<RepoContext> {
   const repo = await findRepo(env, owner, name);
-  if (!repo) return new Response("Not Found", { status: 404 });
-
+  if (!repo) throw fail(404, "Repository not found");
   const principal = await authenticate(request, env);
-  if (!(await canAccessRepo(env, repo, principal, "read"))) {
-    return new Response("Not Found", { status: 404 });
-  }
+  const permission = await repoPermission(env, repo, principal);
+  if (!hasPermission(repo, permission, "read")) throw fail(404, "Repository not found");
+  return { request, env, exec, url: new URL(request.url), repo, principal, permission };
+}
 
+export async function getRepo(ctx: RepoContext): Promise<Response> {
+  const { env, repo } = ctx;
   using artifact = await env.ARTIFACTS.get(repo.artifact_name);
   const info = await artifact.info();
-  return Response.json({ repository: repo, artifact: info });
+  return json({
+    repository: repo,
+    permission: ctx.permission ?? (repo.visibility === "public" ? "read" : null),
+    cloneUrl: cloneUrl(env, repo),
+    empty: !info.lastPushAt,
+    lastPushAt: info.lastPushAt,
+  });
+}
+
+export async function updateRepo(ctx: RepoContext): Promise<Response> {
+  requirePermission(ctx, "admin");
+  const body = await readJson<{ description: string; visibility: string }>(ctx.request);
+  const description = body.description === undefined ? ctx.repo.description : text(body.description, "description", 350);
+  const visibility = body.visibility ?? ctx.repo.visibility;
+  if (visibility !== "public" && visibility !== "private") throw fail(400, "visibility must be public or private");
+
+  const repository = await ctx.env.DB.prepare(
+    `UPDATE repositories SET description = ?1, visibility = ?2, updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?3 RETURNING *`
+  ).bind(description, visibility, ctx.repo.id).first<RepoRow>();
+  return json({ repository });
+}
+
+export async function deleteRepo(ctx: RepoContext): Promise<Response> {
+  requirePermission(ctx, "admin");
+  const body = await readJson<{ confirm: string }>(ctx.request);
+  if (body.confirm !== `${ctx.repo.owner_slug}/${ctx.repo.name}`) {
+    throw fail(400, `Confirm by sending {"confirm": "${ctx.repo.owner_slug}/${ctx.repo.name}"}`);
+  }
+
+  const runs = await ctx.env.DB.prepare("SELECT id FROM ci_runs WHERE repo_id = ?1").bind(ctx.repo.id).all<{ id: string }>();
+  await ctx.env.DB.prepare("DELETE FROM repositories WHERE id = ?1").bind(ctx.repo.id).run();
+  await ctx.env.ARTIFACTS.delete(ctx.repo.artifact_name).catch((error) => {
+    console.error("artifact delete failed", ctx.repo.artifact_name, error);
+  });
+  ctx.exec.waitUntil(deleteCiObjects(ctx.env, runs.results.map((run) => run.id)));
+  return noContent();
+}
+
+async function deleteCiObjects(env: Env, runIds: string[]): Promise<void> {
+  for (const runId of runIds) {
+    let cursor: string | undefined;
+    do {
+      const page = await env.CI_STORAGE.list({ prefix: `runs/${runId}/`, cursor });
+      if (page.objects.length) await env.CI_STORAGE.delete(page.objects.map((object) => object.key));
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+  }
 }

@@ -1,4 +1,4 @@
-import type { Env } from "./types";
+import type { Env } from "./types.ts";
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";

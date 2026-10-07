@@ -1,4 +1,4 @@
-import { diffLines, isBinary, type Hunk } from "./diff.ts";
+import { diffLines, isBinary, matchLines, splitLines, type Hunk } from "./diff.ts";
 
 /** Subset of an Artifacts repo handle used for history walks; lets tests pass a fake. */
 export type ObjectReader = Pick<ArtifactsRepo, "readCommit" | "readTree" | "readBlob" | "log">;
@@ -89,11 +89,118 @@ export async function commitsSince(reader: ObjectReader, head: string, base: str
 
 export interface FileChange {
   path: string;
-  status: "added" | "deleted" | "modified";
+  status: "added" | "deleted" | "modified" | "renamed";
+  /** Previous path of a renamed file. */
+  oldPath?: string;
+  /** Percent of lines kept across a rename (100 for an exact rename). */
+  similarity?: number;
   oldMode: string | null;
   newMode: string | null;
   oldHash: string | null;
   newHash: string | null;
+}
+
+const RENAME_THRESHOLD = 50;
+const MAX_RENAME_CANDIDATES = 100;
+const MAX_RENAME_BYTES = 256 * 1024;
+
+/** Lines in common as a percentage of the larger side, like git's similarity index. */
+export function similarity(a: string, b: string): number {
+  const left = splitLines(a);
+  const right = splitLines(b);
+  if (!left.length && !right.length) return 100;
+  const matches = matchLines(left, right, 2000);
+  if (!matches) return 0;
+  return Math.floor((matches.length * 100) / Math.max(left.length, right.length));
+}
+
+/**
+ * Pair deleted and added files into renames: identical content first, then
+ * the most similar text files at or above 50% similarity.
+ */
+export async function detectRenames(reader: Pick<ObjectReader, "readBlob">, changes: FileChange[]): Promise<FileChange[]> {
+  const deleted = changes.filter((change) => change.status === "deleted");
+  const added = changes.filter((change) => change.status === "added");
+  if (!deleted.length || !added.length) return changes;
+
+  const pairs = new Map<FileChange, { from: FileChange; score: number }>();
+  const used = new Set<FileChange>();
+
+  // Exact renames: same blob.
+  const byHash = new Map<string, FileChange[]>();
+  for (const change of deleted) {
+    const list = byHash.get(change.oldHash!) ?? [];
+    list.push(change);
+    byHash.set(change.oldHash!, list);
+  }
+  for (const change of added) {
+    const candidates = byHash.get(change.newHash!)?.filter((candidate) => !used.has(candidate));
+    if (!candidates?.length) continue;
+    // Prefer the same file name in another directory.
+    const base = change.path.split("/").pop();
+    const from = candidates.find((candidate) => candidate.path.split("/").pop() === base) ?? candidates[0];
+    used.add(from);
+    pairs.set(change, { from, score: 100 });
+  }
+
+  // Inexact renames among what is left, within a bounded budget.
+  const restDeleted = deleted.filter((change) => !used.has(change)).slice(0, MAX_RENAME_CANDIDATES);
+  const restAdded = added.filter((change) => !pairs.has(change)).slice(0, MAX_RENAME_CANDIDATES);
+  if (restDeleted.length && restAdded.length && restDeleted.length * restAdded.length <= 2500) {
+    const texts = new Map<string, string | null>();
+    const load = async (hash: string): Promise<string | null> => {
+      if (texts.has(hash)) return texts.get(hash)!;
+      const blob = await reader.readBlob(hash).catch(() => null);
+      let value: string | null = null;
+      if (blob && blob.size <= MAX_RENAME_BYTES) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        if (!isBinary(bytes)) value = new TextDecoder().decode(bytes);
+      }
+      texts.set(hash, value);
+      return value;
+    };
+    const scored: Array<{ from: FileChange; to: FileChange; score: number }> = [];
+    for (const to of restAdded) {
+      const after = await load(to.newHash!);
+      if (after === null) continue;
+      for (const from of restDeleted) {
+        const before = await load(from.oldHash!);
+        if (before === null) continue;
+        // Cheap size filter before the line diff.
+        const ratio = Math.min(before.length, after.length) / Math.max(before.length, after.length, 1);
+        if (ratio * 100 < RENAME_THRESHOLD) continue;
+        const score = similarity(before, after);
+        if (score >= RENAME_THRESHOLD) scored.push({ from, to, score });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score);
+    for (const candidate of scored) {
+      if (used.has(candidate.from) || pairs.has(candidate.to)) continue;
+      used.add(candidate.from);
+      pairs.set(candidate.to, { from: candidate.from, score: candidate.score });
+    }
+  }
+
+  const result: FileChange[] = [];
+  for (const change of changes) {
+    if (used.has(change)) continue;
+    const pair = pairs.get(change);
+    if (!pair) {
+      result.push(change);
+      continue;
+    }
+    result.push({
+      path: change.path,
+      oldPath: pair.from.path,
+      status: "renamed",
+      similarity: pair.score,
+      oldMode: pair.from.oldMode,
+      newMode: change.newMode,
+      oldHash: pair.from.oldHash,
+      newHash: change.newHash,
+    });
+  }
+  return result;
 }
 
 export async function diffTrees(
@@ -145,7 +252,7 @@ export async function diffTrees(
   };
 
   await walk(oldTree, newTree, "");
-  return { files, truncated };
+  return { files: truncated ? files : await detectRenames(reader, files), truncated };
 }
 
 export interface FilePatch extends FileChange {
@@ -191,6 +298,7 @@ export async function patchFiles(
       continue;
     }
 
+    if (change.status === "renamed" && change.oldHash === change.newHash) continue;
     const [before, after] = await Promise.all([readText(reader, change.oldHash), readText(reader, change.newHash)]);
     budget -= before.size + after.size;
     if (before.binary || after.binary) {

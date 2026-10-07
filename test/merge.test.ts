@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
-import { listRefs, parseReportStatus, parseV0Advertisement, pktLine, pushRefs } from "../src/gitproto.ts";
+import { fetchPack, listRefs, parseReportStatus, parseV0Advertisement, pktLine, pushRefs } from "../src/gitproto.ts";
 import { diffTrees, mergeBase, patchFiles } from "../src/history.ts";
 import { buildMergeCommit, planMerge } from "../src/merge.ts";
 import { concatBytes, ZERO_SHA } from "../src/objects.ts";
@@ -72,6 +72,25 @@ describe("smart http client", () => {
     const advertisement = concatBytes([pktLine("# service=git-upload-pack\n"), new TextEncoder().encode("0000"), pktLine("version 2\n")]);
     assert.equal(parseV0Advertisement(advertisement), "v2");
   });
+
+  for (const protocolV2 of [false, true]) {
+    test(`fetchPack copies a fork's commits into another repository (${protocolV2 ? "v2" : "v0"})`, async () => {
+      const tips = diverge();
+      // A second bare repository that has main but not feature, like a PR base.
+      const target = `${fixture.root}/target.git`;
+      git(fixture.root, "clone", "-q", "--bare", "--single-branch", "--branch", "main", fixture.bare, target);
+      const source = await startGitServer(fixture.root, TOKEN, { protocolV2 });
+      try {
+        const pack = await fetchPack({ url: `${source.url}/repo.git`, token: TOKEN }, [tips.feature], [tips.main]);
+        const pushed = await pushRefs({ url: `${source.url}/target.git`, token: TOKEN }, [{ ref: "refs/pull/1/head", old: ZERO_SHA, new: tips.feature }], pack);
+        assert.equal(pushed.ok, true, JSON.stringify([...pushed.refs, pushed.unpackError]));
+        assert.equal(git(target, "rev-parse", "refs/pull/1/head"), tips.feature);
+        git(target, "fsck", "--strict", "--no-dangling");
+      } finally {
+        source.server.close();
+      }
+    });
+  }
 
   test("report-status parsing", () => {
     const update = { ref: "refs/heads/main", old: ZERO_SHA, new: "a".repeat(40) };

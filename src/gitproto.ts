@@ -209,3 +209,162 @@ export async function pushRefs(remote: GitRemote, updates: RefUpdate[], pack: Ui
   }
   return parseReportStatus(new Uint8Array(await response.arrayBuffer()), updates);
 }
+
+/**
+ * Split a side-band-64k stream (band 1 data, 2 progress, 3 fatal error) and
+ * return the band-1 bytes after the first pkt-line section.
+ */
+export function demuxSideBand(buffer: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [];
+  for (const pkt of readPktLines(buffer)) {
+    if (!pkt || !pkt.length) continue;
+    const band = pkt[0];
+    if (band === 1) parts.push(pkt.subarray(1));
+    else if (band === 3) throw new Error(`remote error: ${decoder.decode(pkt.subarray(1)).trim()}`);
+  }
+  return concatBytes(parts);
+}
+
+/**
+ * Fetch a packfile containing `wants` from a remote, assuming the receiver
+ * already has `haves`. Speaks protocol v0, or v2 when the server requires it.
+ */
+export async function fetchPack(remote: GitRemote, wants: string[], haves: string[]): Promise<Uint8Array> {
+  if (!wants.length) throw new Error("nothing to fetch");
+  const discovery = await fetch(`${remote.url}/info/refs?service=git-upload-pack`, { headers: remoteHeaders(remote) });
+  if (!discovery.ok) throw new Error(`ref discovery failed: HTTP ${discovery.status}`);
+  const v2 = parseV0Advertisement(new Uint8Array(await discovery.arrayBuffer())) === "v2";
+
+  const lines: Uint8Array[] = [];
+  if (v2) {
+    lines.push(pktLine("command=fetch\n"), pktLine(`agent=${AGENT}\n`), DELIM_PKT, pktLine("ofs-delta\n"), pktLine("no-progress\n"));
+    for (const want of wants) lines.push(pktLine(`want ${want}\n`));
+    for (const have of haves.slice(0, 256)) lines.push(pktLine(`have ${have}\n`));
+    lines.push(pktLine("done\n"), FLUSH_PKT);
+  } else {
+    wants.forEach((want, index) => lines.push(pktLine(`want ${want}${index === 0 ? ` side-band-64k ofs-delta no-progress agent=${AGENT}` : ""}\n`)));
+    lines.push(FLUSH_PKT);
+    for (const have of haves.slice(0, 256)) lines.push(pktLine(`have ${have}\n`));
+    lines.push(pktLine("done\n"));
+  }
+
+  const response = await fetch(`${remote.url}/git-upload-pack`, {
+    method: "POST",
+    headers: remoteHeaders(remote, {
+      "content-type": "application/x-git-upload-pack-request",
+      accept: "application/x-git-upload-pack-result",
+      ...(v2 ? { "git-protocol": "version=2" } : {}),
+    }),
+    body: concatBytes(lines),
+  });
+  if (!response.ok) throw new Error(`fetch failed: HTTP ${response.status}`);
+  const body = new Uint8Array(await response.arrayBuffer());
+
+  // Skip the acknowledgement section (NAK/ACK lines, or v2's "packfile" header) up to the side-band data.
+  let offset = 0;
+  while (offset + 4 <= body.length) {
+    const length = parseInt(decoder.decode(body.subarray(offset, offset + 4)), 16);
+    if (length < 4) {
+      offset += 4;
+      continue;
+    }
+    const payload = body.subarray(offset + 4, offset + length);
+    const textLine = decoder.decode(payload.subarray(0, 8));
+    if (payload[0] === 1 || payload[0] === 2 || payload[0] === 3) {
+      if (!textLine.startsWith("ACK") && !textLine.startsWith("NAK")) break;
+    }
+    offset += length;
+  }
+  const pack = demuxSideBand(body.subarray(offset));
+  if (decoder.decode(pack.subarray(0, 4)) !== "PACK") throw new Error("remote did not send a packfile");
+  return pack;
+}
+
+/**
+ * Point HEAD at another branch in a v0 ref advertisement (the symref
+ * capability and HEAD's object id), so clones check out that branch.
+ */
+export function rewriteHeadV0(buffer: Uint8Array, headRef: string): Uint8Array {
+  const out: Uint8Array[] = [];
+  let headSha: string | null = null;
+  for (const pkt of readPktLines(buffer)) {
+    if (!pkt) continue;
+    const line = decoder.decode(pkt).replace(/\n$/, "");
+    const space = line.indexOf(" ");
+    const nul = line.indexOf("\0");
+    const name = nul >= 0 ? line.slice(space + 1, nul) : line.slice(space + 1);
+    if (name === headRef) headSha = line.slice(0, 40);
+  }
+  if (!headSha) return buffer;
+
+  for (const pkt of readPktLines(buffer)) {
+    if (!pkt) {
+      out.push(FLUSH_PKT);
+      continue;
+    }
+    const line = decoder.decode(pkt).replace(/\n$/, "");
+    const nul = line.indexOf("\0");
+    const refPart = nul >= 0 ? line.slice(0, nul) : line;
+    if (refPart.endsWith(" HEAD") && refPart.length === 45) {
+      let caps = nul >= 0 ? line.slice(nul + 1) : "";
+      caps = caps.split(" ").filter((cap) => !cap.startsWith("symref=HEAD:")).concat(`symref=HEAD:${headRef}`).join(" ");
+      out.push(pktLine(`${headSha} HEAD${nul >= 0 ? "\0" + caps : ""}\n`));
+    } else {
+      out.push(pkt.length ? pktLine(pkt) : FLUSH_PKT);
+    }
+  }
+  return concatBytes(out);
+}
+
+/** Same as rewriteHeadV0 for a protocol v2 ls-refs response. */
+export function rewriteHeadV2(buffer: Uint8Array, headRef: string): Uint8Array {
+  let headSha: string | null = null;
+  const lines: Array<string | null> = [];
+  for (const pkt of readPktLines(buffer)) {
+    if (!pkt) {
+      lines.push(null);
+      continue;
+    }
+    const line = decoder.decode(pkt).replace(/\n$/, "");
+    lines.push(line);
+    const [oid, name] = line.split(" ");
+    if (name === headRef) headSha = oid;
+  }
+  if (!headSha) return buffer;
+  return concatBytes(lines.map((line) => {
+    if (line === null) return FLUSH_PKT;
+    const [oid, name, ...attributes] = line.split(" ");
+    if (name !== "HEAD" || oid.length !== 40) return pktLine(line + "\n");
+    const rest = attributes.filter((attribute) => !attribute.startsWith("symref-target:"));
+    return pktLine([headSha, "HEAD", `symref-target:${headRef}`, ...rest].join(" ") + "\n");
+  }));
+}
+
+/**
+ * Read the ref-update commands at the start of a receive-pack request.
+ * Returns them with the bytes consumed so far, so the request can be
+ * forwarded unchanged.
+ */
+export async function readPushCommands(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<{ updates: RefUpdate[]; consumed: Uint8Array }> {
+  const chunks: Uint8Array[] = [];
+  let buffered = new Uint8Array(0);
+  const updates: RefUpdate[] = [];
+  let offset = 0;
+  for (;;) {
+    while (offset + 4 <= buffered.length) {
+      const length = parseInt(decoder.decode(buffered.subarray(offset, offset + 4)), 16);
+      if (!Number.isFinite(length)) throw new Error("malformed push request");
+      if (length === 0) return { updates, consumed: buffered };
+      if (length < 4 || offset + length > buffered.length) break;
+      const line = decoder.decode(buffered.subarray(offset + 4, offset + length)).replace(/\n$/, "").split("\0")[0];
+      const [old, next, ref] = line.split(" ");
+      if (old?.length === 40 && next?.length === 40 && ref) updates.push({ old, new: next, ref });
+      offset += length;
+    }
+    if (buffered.length > 1024 * 1024) throw new Error("push command list too large");
+    const { value, done } = await reader.read();
+    if (done) return { updates, consumed: buffered };
+    chunks.push(value);
+    buffered = concatBytes(chunks);
+  }
+}

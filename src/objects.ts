@@ -105,12 +105,14 @@ export function serializeCommit(commit: {
   parents: string[];
   author: Identity;
   committer: Identity;
+  /** Committer time; also the author time unless `authorTime` is given. */
   time: number;
+  authorTime?: number;
   message: string;
 }): Uint8Array<ArrayBuffer> {
   const lines = [`tree ${commit.tree}`];
   for (const parent of commit.parents) lines.push(`parent ${parent}`);
-  lines.push(`author ${formatIdentity(commit.author, commit.time)}`);
+  lines.push(`author ${formatIdentity(commit.author, commit.authorTime ?? commit.time)}`);
   lines.push(`committer ${formatIdentity(commit.committer, commit.time)}`);
   const message = commit.message.replace(/\r\n/g, "\n").replace(/\n*$/, "\n");
   return encoder.encode(lines.join("\n") + "\n\n" + message);
@@ -151,4 +153,22 @@ export async function buildPack(objects: GitObject[]): Promise<Uint8Array<ArrayB
   const body = concatBytes(parts);
   const checksum = new Uint8Array(await crypto.subtle.digest("SHA-1", body));
   return concatBytes([body, checksum]);
+}
+
+/** Parse a tree object body into entries (the inverse of serializeTree). */
+export function parseTree(body: Uint8Array): Array<{ name: string; mode: string; hash: string; type: "tree" | "blob" | "exec" | "symlink" | "gitlink" }> {
+  const decoder = new TextDecoder();
+  const entries: Array<{ name: string; mode: string; hash: string; type: "tree" | "blob" | "exec" | "symlink" | "gitlink" }> = [];
+  let offset = 0;
+  while (offset < body.length) {
+    const space = body.indexOf(0x20, offset);
+    const nul = body.indexOf(0, space);
+    const mode = decoder.decode(body.subarray(offset, space));
+    const name = decoder.decode(body.subarray(space + 1, nul));
+    const hash = toHex(body.subarray(nul + 1, nul + 21));
+    const type = mode === "40000" ? "tree" : mode === "160000" ? "gitlink" : mode === "120000" ? "symlink" : mode === "100755" ? "exec" : "blob";
+    entries.push({ name, mode, hash, type });
+    offset = nul + 21;
+  }
+  return entries;
 }

@@ -4,7 +4,8 @@ import { findRepo, forgeOrigin } from "./repos.ts";
 import type { Env, RepoRow } from "./types.ts";
 
 // Git LFS server (batch API, basic transfer). Objects are stored once in R2
-// under lfs/<sha256 oid>; each repository records which objects it may read.
+// under lfs/<sha256 oid>; each repository records which objects it may read,
+// and only gains one by uploading it (or by forking a repository that has it).
 // Transfers go through the Worker with a signed, short-lived URL-scoped token,
 // so git-lfs does not re-authenticate against Auth for every object.
 
@@ -145,13 +146,8 @@ async function batch(request: Request, env: Env, exec: ExecutionContext, repo: R
       objects.push({ oid, size, authenticated: true });
       continue;
     }
-    // Content already stored for another repository needs no upload.
-    const stored = await env.STORAGE.head(objectKey(oid));
-    if (stored && stored.size === size) {
-      await recordObject(env, repo.id, oid, size);
-      objects.push({ oid, size, authenticated: true });
-      continue;
-    }
+    // Even when another repository stored the same content, the uploader must
+    // send the bytes: knowing an oid must not grant access to the object.
     const token = await signToken(env, "lfs-transfer", { repo: repo.id, op: "upload", oid, size }, TRANSFER_TTL);
     const header = { Authorization: `Bearer ${token}` };
     objects.push({

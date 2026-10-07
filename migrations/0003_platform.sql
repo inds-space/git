@@ -2,8 +2,7 @@
 DROP TABLE IF EXISTS ci_jobs;
 DROP TABLE IF EXISTS ci_runs;
 DROP TABLE IF EXISTS ci_secrets;
--- repositories.ci_runner stays as an unused column: SQLite would have to
--- rebuild the table to drop it.
+ALTER TABLE repositories DROP COLUMN ci_runner;
 
 -- Repository lifecycle: forks, agent workspaces, archive, rename/transfer.
 ALTER TABLE repositories ADD COLUMN parent_id INTEGER REFERENCES repositories(id) ON DELETE SET NULL;

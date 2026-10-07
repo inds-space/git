@@ -80,10 +80,12 @@ export async function createWorkspace(env: Env, repo: RepoRow, options: {
     defaultBranchOnly: base === repo.default_branch,
   });
 
+  // Forks complete asynchronously; hand out the workspace only once it has the base branch.
+  const ready = await waitForBranch(env, fork, base, baseSha);
   // The fork shares every object with its parent, so the branch is a ref update with an empty pack.
   const remote = await openRemote(env, fork, "write");
-  const pushed = await pushRefs(remote, [{ ref: branchRef(branch), old: ZERO_SHA, new: baseSha }], await emptyPack());
-  if (!pushed.ok) {
+  const pushed = ready && await pushRefs(remote, [{ ref: branchRef(branch), old: ZERO_SHA, new: baseSha }], await emptyPack());
+  if (!pushed || !pushed.ok) {
     await deleteRepository(env, { waitUntil: () => undefined } as unknown as ExecutionContext, fork);
     throw fail(502, "Could not create the workspace branch");
   }
@@ -93,6 +95,20 @@ export async function createWorkspace(env: Env, repo: RepoRow, options: {
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now', '+${IDLE_DAYS} days')) RETURNING *`
   ).bind(id, repo.id, fork.id, options.task, options.agent ?? null, base, branch, options.issueNumber ?? null, options.createdBy).first<WorkspaceRow>();
   return { workspace: workspace!, fork };
+}
+
+/** Poll a new fork until `branch` is at `sha` (Artifacts copies forks in the background). */
+async function waitForBranch(env: Env, fork: RepoRow, branch: string, sha: string, timeoutMs = 30_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (let delay = 250; ; delay = Math.min(delay * 2, 2000)) {
+    try {
+      if ((await readRefs(env, fork)).refs.get(branchRef(branch)) === sha) return true;
+    } catch {
+      // Still being created.
+    }
+    if (Date.now() + delay > deadline) return false;
+    await scheduler.wait(delay);
+  }
 }
 
 export async function mintWorkspaceToken(env: Env, workspace: WorkspaceRow, createdBy: string) {

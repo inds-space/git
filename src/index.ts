@@ -44,6 +44,10 @@ function checkTestGate(request: Request, env: Env): Response | null {
   })();
   // Git clients can send the gate as the Basic-auth username.
   if (header === env.TEST_GATE || basicUser === env.TEST_GATE) return null;
+  // Git asks anonymously first and only sends credentials after a challenge.
+  if (isGitRequest(new URL(request.url).pathname)) {
+    return new Response("Authentication required", { status: 401, headers: { "www-authenticate": 'Basic realm="git.inds.space test"' } });
+  }
   return new Response("Not Found", { status: 404 });
 }
 

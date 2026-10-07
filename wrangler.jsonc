@@ -3,6 +3,9 @@
   "name": "inds-git",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-06",
+  // Outbound fetches (webhooks, imports) always go over the public internet,
+  // including to other Workers on this account.
+  "compatibility_flags": ["global_fetch_strictly_public"],
   // Merges, diffs and blame run in the Worker.
   "limits": { "cpu_ms": 60000 },
   "observability": {

@@ -1,107 +1,147 @@
-# Forge API
+# API
 
-JSON over HTTPS. Browser calls use the shared `.inds.space` session cookie; scripts can send a Git access token as `Authorization: Bearer <token>`. State-changing requests that carry a cookie must come from the forge origin.
+Base URL `https://git.inds.space`. JSON in and out. Authenticate with the
+auth.inds.space session cookie (browsers) or `Authorization: Bearer <token>`
+(personal access token, MCP OAuth token, or forge token `inds_rt_…`). Errors
+are `{"error": "message"}` with a meaningful status; unknown and unreadable
+private repositories both return 404.
 
-Errors are `{ "error": "message" }` with a meaningful status: `400` invalid input, `401` sign-in required, `403` insufficient permission, `404` unknown (including repositories you cannot read), `409` state conflict, `422` Git-level problem.
+Lists take `page` and `per_page` and return `hasMore`.
 
-Repository routes are relative to `/api/repos/:owner/:name`. Permissions: **read** (public repo or any access), **write**, **admin**. "Signed in" means any authenticated user who can read the repository.
+## Account and discovery
 
-## Account
-
-| Method | Path | Notes |
+| Method | Path | |
 | --- | --- | --- |
-| GET | `/api/auth/me` | `{ principal }` or 401 |
-| GET, POST | `/api/auth/git-keys` | list / create Git tokens (proxied to Auth, session only) |
-| DELETE | `/api/auth/git-keys/:id` | revoke |
+| GET | `/api/auth/me` | The current principal, including token limits |
+| GET POST | `/api/auth/git-keys` | List / create Git access tokens (proxied to Auth) |
+| DELETE | `/api/auth/git-keys/{id}` | Revoke one |
+| GET | `/api/users?usernames=a,b` | Resolve usernames (signed in) |
+| GET | `/api/owners/{owner}` | Profile and visible repositories |
+| GET | `/api/owners/{owner}/starred` | Repositories a user starred |
+| GET POST | `/api/owners/{owner}/hooks` | Owner-wide webhooks and agents (owner or org admins) |
+| PATCH DELETE | `/api/owners/{owner}/hooks/{id}` | |
+| GET | `/api/owners/{owner}/hooks/{id}/deliveries` | |
+| GET | `/api/repos?q=&sort=updated\|stars` | Repositories you can see |
+| POST | `/api/repos` | `{name, owner?, ownerType?: "user"\|"org", description?, visibility?: "public"\|"private" (default private), readme?, defaultBranch?}` |
+| POST | `/api/repos/import` | `{url, branch?, name, owner?, ownerType?, description?, visibility?}` — one-time import of a public HTTPS repository |
+| GET | `/api/search/code?q=&path=&extension=` | Full-text search across repositories you can read |
 
-## Repositories
+## Repository (`/api/repos/{owner}/{repo}`)
 
-| Method | Path | Access | Notes |
-| --- | --- | --- | --- |
-| GET | `/api/repos` | any | repositories visible to the caller |
-| POST | `/api/repos` | signed in | `{ name, ownerType, owner, description, visibility, ciRunner }` |
-| GET | `` | read | `{ repository, permission, cloneUrl, empty, lastPushAt }` |
-| PATCH | `` | admin | `{ description?, visibility? }` |
-| DELETE | `` | admin | body `{ "confirm": "owner/name" }`; removes Git data, metadata, CI logs |
-| PUT | `/settings/runner` | admin | `{ runner: "sandbox" \| "container" }` |
-| GET | `/secrets` | admin | names and timestamps only |
-| PUT, DELETE | `/secrets/:NAME` | admin | `{ value }`; encrypted with AES-256-GCM before storage |
-
-## Code
-
-`ref` is a branch, tag or full commit id and defaults to the default branch. `path` is repository-relative.
-
-| Method | Path | Notes |
+| Method | Path | |
 | --- | --- | --- |
-| GET | `/branches` | `{ defaultBranch, branches: [{ name, sha, default, commit }], tags }` |
-| DELETE | `/branches?name=` | write; the default branch cannot be deleted |
-| GET | `/tree?ref=&path=` | `{ commit, entries: [{ name, path, type, mode, sha }], readme }`; `type` is `tree`, `blob`, `exec`, `symlink` or `gitlink` |
-| GET | `/blob?ref=&path=` | `{ size, binary, truncated, content }`; text content up to 1 MiB |
-| GET | `/raw?ref=&path=` | file bytes, served inert (`text/plain` unless image/PDF, sandbox CSP) |
-| GET | `/commits?ref=&page=` | first-parent history, 30 per page, `hasMore` |
-| GET | `/commits/:sha` | commit plus file patches against its first parent |
-| GET | `/compare?base=&head=` | `base...head`: merge base, commits, file patches, `status` (`ahead`/`behind`/`diverged`) |
+| GET | `` | `{repository, permission, cloneUrl, empty, state, parent, viewer}` |
+| PATCH | `` | Admin: `{description, visibility, defaultBranch, archived, name, owner, ownerType}` (rename/transfer keep redirects) |
+| DELETE | `` | Admin: `{confirm: "owner/repo"}` |
+| GET POST | `/forks` | List forks / fork `{owner?, ownerType?, name?, defaultBranchOnly?}` |
+| GET PUT DELETE | `/star` | Star status / star / unstar |
+| GET | `/stargazers` | |
+| GET | `/collaborators` | Admin |
+| PUT DELETE | `/collaborators/{username}` | Admin: `{permission: "read"\|"write"\|"admin"}` |
+| GET POST | `/keys` | Deploy keys: `{title, permission: "read"\|"write"}` → `{key, token}` (shown once) |
+| DELETE | `/keys/{id}` | |
+| GET POST | `/hooks` | Admin. Webhook `{url, secret?, events?: ["*"] or names}` or agent `{kind: "agent", name, url, secret?, events?: triggers}` → `{hook, secret}` |
+| PATCH DELETE | `/hooks/{id}` | |
+| GET | `/hooks/{id}/deliveries` | Last 50 deliveries with status and response |
+| POST | `/hooks/{id}/ping` | |
 
-A commit is `{ sha, tree, parents, subject, message, author: { name, email, date }, committer }`. A file patch is `{ path, status, oldMode, newMode, additions, deletions, binary, tooLarge, hunks: [{ oldStart, oldLines, newStart, newLines, lines: [{ t: " " | "+" | "-", s }] }] }`.
+Webhook events: `push`, `repository`, `pull_request`, `pull_request_review`,
+`pull_request_comment`, `issue`, `issue_comment`, `discussion`,
+`discussion_comment`, `release`, `star`, `workspace`. Agent triggers:
+`assigned`, `mentioned`, `review_requested`, `changes_requested`,
+`pull_request_opened`.
 
-## Issues and discussions
+### Code
 
-Issues, pull requests and discussions share one number sequence per repository.
+| Method | Path | |
+| --- | --- | --- |
+| GET | `/branches` | `{defaultBranch, branches: [{name, sha, default, commit}], tags}` |
+| POST | `/branches` | `{name, from?}` |
+| DELETE | `/branches?name=` | |
+| GET | `/tree?ref=&path=` | Directory entries and the README path |
+| GET | `/blob?ref=&path=` | Text content (up to 1 MiB), `binary`, `lfs: {oid, size, stored}` for LFS pointers |
+| GET | `/raw?ref=&path=` | File bytes (LFS objects resolved); never rendered as active content |
+| GET | `/history?ref=&path=&cursor=&cursorPath=` | Commits that changed a file, following renames; `next` continues |
+| GET | `/blame?ref=&path=` | `{lines, ranges: [{start, count, commit, path}], commits, complete}` |
+| GET | `/archive?ref=&format=zip\|tar.gz` | Snapshot download |
+| PUT | `/contents` | Create or update one file: `{path, content, encoding?: "utf-8"\|"base64", sha? (required to update), branch?, newBranch?, message?}` |
+| DELETE | `/contents` | `{path, sha, branch?, message?}` |
+| POST | `/commits` | `{branch, message, changes: [{path, content?, encoding?, delete?, executable?}], startFrom?, expectedHeadSha?}` |
+| GET | `/commits?ref=` | First-parent log |
+| GET | `/commits/{sha}` | Commit with file patches (renames detected) |
+| GET | `/compare?base=&head=` | Commits and patches between two refs |
+| GET | `/search/code?q=&path=&extension=` | Full-text search in this repository (default branch) |
+| GET | `/search/semantic?q=&limit=` | Semantic search: ranked snippets with line ranges |
+| GET | `/search/status` | Index state |
+| POST | `/search/reindex` | Admin |
 
-| Method | Path | Access | Notes |
-| --- | --- | --- | --- |
-| GET | `/issues?state=open\|closed\|all&q=&page=` | read | `{ items, counts, hasMore }`; items include `comment_count` |
-| POST | `/issues` | signed in | `{ title, body }` |
-| GET | `/issues/:n` | read | `{ item, comments, viewer }` |
-| PATCH | `/issues/:n` | author or write | `{ title?, body?, state? }` |
-| POST | `/issues/:n/comments` | signed in | `{ body }` |
-| PATCH | `/issues/:n/comments/:id` | comment author | `{ body }` |
-| DELETE | `/issues/:n/comments/:id` | comment author or write | |
+### Issues and discussions
 
-`/discussions` mirrors `/issues`, plus `category` (`general`, `ideas`, `q-a`, `show-and-tell`, `announcements`; announcements need write) on create, update and as a list filter.
+`/issues` and `/discussions` share one shape.
 
-`viewer` is `{ signedIn, canComment, canEdit, canModerate, id }` so clients can show the right controls.
+| Method | Path | |
+| --- | --- | --- |
+| GET | `/issues?state=open\|closed\|all&q=` | |
+| POST | `/issues` | `{title, body?}` (`@agent` in the body dispatches it) |
+| GET | `/issues/{n}` | Issue with comments |
+| PATCH | `/issues/{n}` | `{title?, body?, state?, assignedAgent?}` — assigning an agent dispatches it |
+| POST | `/issues/{n}/comments` | `{body}` |
+| PATCH DELETE | `/issues/{n}/comments/{id}` | |
 
-## Pull requests
+Discussions add `category` (`general`, `ideas`, `q-a`, `show-and-tell`, `announcements`).
 
-| Method | Path | Access | Notes |
-| --- | --- | --- | --- |
-| GET | `/pulls?state=open\|closed\|merged\|all` | read | |
-| POST | `/pulls` | signed in | `{ title, body, base, head }`; both branches must exist and differ |
-| GET | `/pulls/:n` | read | `{ item, comments, checks, viewer: { …, canMerge } }`; open PRs refresh branch tips |
-| PATCH | `/pulls/:n` | author or write | `{ title?, body?, state?: "open" \| "closed", base? }` |
-| GET | `/pulls/:n/files` | read | patches for `base...head` |
-| GET | `/pulls/:n/commits` | read | |
-| GET | `/pulls/:n/mergeability` | read | `{ mergeable, fastForward }` or `{ mergeable: false, reason, conflicts? }` |
-| POST | `/pulls/:n/merge` | write | `{ method: "merge" \| "squash", title?, message?, deleteBranch?, expectedHeadSha? }` |
-| POST/PATCH/DELETE | `/pulls/:n/comments[/:id]` | as issues | |
+### Pull requests
 
-Merging runs in the Worker: a three-way tree merge with line-level merging of files changed on both sides. Real conflicts return `409` with the conflicting paths; resolve them locally and push. The merge is pushed with the expected base sha, so a base branch that moved in the meantime is never overwritten.
+| Method | Path | |
+| --- | --- | --- |
+| GET | `/pulls?state=open\|closed\|merged\|all` | |
+| POST | `/pulls` | `{title, body?, base?, head, headRepo?: "owner/fork", workspace?, draft?, context?, sessionUrl?}` |
+| GET | `/pulls/{n}` | `{item, comments, reviews, viewer}`; line comments carry `path`, `line`, `side`, `in_reply_to` |
+| PATCH | `/pulls/{n}` | `{title?, body?, state?, base?, draft?, context?}` |
+| GET | `/pulls/{n}/files` | Patches against the merge base |
+| GET | `/pulls/{n}/commits` | |
+| GET | `/pulls/{n}/mergeability` | `{mergeable, reason?, conflicts?, methods, reviews, draft}` |
+| POST | `/pulls/{n}/merge` | `{method: "merge"\|"squash"\|"rebase", title?, message?, deleteBranch?, expectedHeadSha?}` |
+| POST | `/pulls/{n}/reviews` | `{state: "approved"\|"changes_requested"\|"commented", body?, comments?: [{path, line, side?, body}]}` |
+| POST | `/pulls/{n}/comments` | `{body, path?, line?, side?, inReplyTo?}` |
+| PATCH DELETE | `/pulls/{n}/comments/{id}` | |
+| POST | `/pulls/{n}/agent-review` | `{agent}` |
 
-Pushing a branch updates open PRs that use it as head. A PR whose head commit lands in its base by a direct push is marked merged.
+Merging closes issues referenced with `Fixes/Closes/Resolves #N` and the
+workspace's issue.
 
-## Wiki
+### Agents and workspaces
 
-| Method | Path | Access | Notes |
-| --- | --- | --- | --- |
-| GET | `/wiki` | read | page list; `home` first |
-| GET | `/wiki/:slug` | read | |
-| PUT | `/wiki/:slug` | write | `{ title, content }` creates or replaces |
-| DELETE | `/wiki/:slug` | write | |
+| Method | Path | |
+| --- | --- | --- |
+| GET | `/agents` | Agents available here |
+| GET POST | `/workspaces` | List / create `{task, base?, agent?, issue?}` → `{workspace, token}` |
+| GET | `/workspaces/{id}` | |
+| POST | `/workspaces/{id}/token` | Fresh 24h token (writers, or the workspace's agent) |
+| POST | `/workspaces/{id}/close` | |
+| GET | `/overlaps?paths=a.ts,src/lib/&exclude=` | Open pull requests and workspaces changing those paths |
 
-Slugs are lowercase letters, digits and dashes.
+### Releases
 
-## CI
+| Method | Path | |
+| --- | --- | --- |
+| GET POST | `/releases` | Create `{tag, target?, name?, body?, draft?, prerelease?}` (creates the tag if needed) |
+| GET | `/releases/latest`, `/releases/tags/{tag}`, `/releases/{id}` | |
+| PATCH DELETE | `/releases/{id}` | |
+| PUT | `/releases/{id}/assets/{name}` | Raw body with `Content-Length` (up to 100 MiB) |
+| GET DELETE | `/releases/{id}/assets/{name}` | |
 
-| Method | Path | Access | Notes |
-| --- | --- | --- | --- |
-| GET | `/ci/runs?sha=&pull=&ref=&page=` | read | newest first |
-| POST | `/ci/runs` | write | `{ ref }` manual run, ignores `on` filters |
-| GET | `/ci/runs/:id` | read | `{ run, jobs }` |
-| POST | `/ci/runs/:id/cancel` | write | |
-| POST | `/ci/runs/:id/rerun` | write | new run with the same commit and trigger |
-| GET | `/ci/runs/:id/jobs/:job/log` | read | `text/plain`; poll until header `x-ci-complete: true` |
-| GET | `/ci/runs/:id/jobs/:job/artifact` | read | `.tar.gz` of the job's `artifacts` paths |
-| GET | `/ci/status/:sha` | read | latest run per trigger and a combined `state`: `passed`, `failed`, `pending`, `cancelled` or `null` |
+### Wiki
 
-Run statuses: `queued`, `running`, `passed`, `failed`, `cancelled`. A run with an invalid `.inds/ci.yml` is created as `failed` with `error` set.
+`GET /wiki`, `GET|PUT|DELETE /wiki/{slug}` (`{title, content}`).
+
+## Git and LFS
+
+`https://git.inds.space/{owner}/{repo}.git` — Smart HTTP (protocol v0 and v2).
+Git LFS batch API at `/{owner}/{repo}.git/info/lfs/objects/batch` (basic
+transfer; locking is not supported).
+
+## MCP
+
+`POST /mcp` (Streamable HTTP, JSON responses). Metadata:
+`/.well-known/oauth-protected-resource/mcp`. See [AGENTS.md](AGENTS.md).

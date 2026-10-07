@@ -1,25 +1,49 @@
-import { currentPrincipal, proxyAuthMachine } from "./auth";
-import { isGitRequest, proxyGit } from "./git";
-import { createRepo, getRepo, listRepos } from "./repos";
-import { deleteSecret, listSecrets, putSecret, setRunner } from "./settings";
-import type { Env } from "./types";
+import { handleRepoApi, REPO_API } from "./api.ts";
+import { currentPrincipal, proxyAuthMachine } from "./auth.ts";
+import { isGitRequest, proxyGit } from "./git.ts";
+import { fail } from "./http.ts";
+import { createRepo, forgeOrigin, listRepos } from "./repos.ts";
+import type { Env } from "./types.ts";
+
+export { CiGitGateway, CiRunner } from "./ci/runner.ts";
+export { CiWorkflow } from "./ci/workflow.ts";
 
 function handleError(error: unknown): Response {
   if (error instanceof Response) return error;
+  if (error instanceof URIError) return Response.json({ error: "Malformed URL" }, { status: 400 });
   console.error(error);
   return Response.json({ error: "internal_error" }, { status: 500 });
 }
 
+/**
+ * Browser sessions ride on a cookie shared across *.inds.space, so state
+ * changes must come from the forge's own pages.
+ */
+function checkOrigin(request: Request, env: Env, url: URL): void {
+  if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return;
+  if (!request.headers.get("cookie")) return;
+  const origin = request.headers.get("origin");
+  if (origin !== url.origin && origin !== forgeOrigin(env)) throw fail(403, "Cross-origin request rejected");
+}
+
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, exec: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     try {
-      if (isGitRequest(url.pathname)) return proxyGit(request, env);
+      if (isGitRequest(url.pathname)) return await proxyGit(request, env, exec);
 
       if (request.method === "GET" && url.pathname === "/health") {
         return Response.json({ ok: true, service: "git.inds.space" });
       }
+
+      if (!url.pathname.startsWith("/api/")) {
+        // Repository pages whose names look like Git paths (e.g. foo.github.io)
+        // reach the Worker first; hand them to the single-page app.
+        return env.ASSETS.fetch(new Request(new URL("/", url), request));
+      }
+
+      checkOrigin(request, env, url);
 
       if (request.method === "GET" && url.pathname === "/api/auth/me") {
         return currentPrincipal(request, env);
@@ -37,7 +61,7 @@ export default {
         return proxyAuthMachine(
           request,
           env,
-          "/api/machine/git-keys/" + encodeURIComponent(gitKeyMatch[1]),
+          "/api/machine/git-keys/" + encodeURIComponent(decodeURIComponent(gitKeyMatch[1])),
         );
       }
 
@@ -47,30 +71,10 @@ export default {
         return new Response("Method Not Allowed", { status: 405 });
       }
 
-      const repoMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)$/);
-      if (repoMatch && request.method === "GET") {
-        return getRepo(request, env, repoMatch[1], repoMatch[2]);
-      }
+      const repoMatch = url.pathname.match(REPO_API);
+      if (repoMatch) return await handleRepoApi(request, env, exec, repoMatch);
 
-      const runnerMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)\/settings\/runner$/);
-      if (runnerMatch && request.method === "PUT") {
-        return setRunner(request, env, runnerMatch[1], runnerMatch[2]);
-      }
-
-      const secretsMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)\/secrets(?:\/([^/]+))?$/);
-      if (secretsMatch) {
-        const [, owner, name, secretName] = secretsMatch;
-        if (!secretName && request.method === "GET") return listSecrets(request, env, owner, name);
-        if (secretName && request.method === "PUT") return putSecret(request, env, owner, name, secretName);
-        if (secretName && request.method === "DELETE") return deleteSecret(request, env, owner, name, secretName);
-        return new Response("Method Not Allowed", { status: 405 });
-      }
-
-      return Response.json({
-        service: "git.inds.space",
-        version: "0.0.1",
-        status: "building"
-      }, { status: 404 });
+      return Response.json({ error: "Not found" }, { status: 404 });
     } catch (error) {
       return handleError(error);
     }

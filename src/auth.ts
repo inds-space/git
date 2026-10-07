@@ -1,4 +1,5 @@
-import type { AuthPrincipal, Env, Permission, RepoRow } from "./types";
+import { fail } from "./http.ts";
+import type { AuthPrincipal, Env, Permission, RepoContext, RepoRow } from "./types.ts";
 
 const rank: Record<Permission, number> = { read: 1, write: 2, admin: 3 };
 
@@ -111,6 +112,34 @@ function orgPermission(principal: AuthPrincipal, repo: RepoRow): Permission | nu
   return roles.some((role) => role === "owner" || role === "admin") ? "admin" : "write";
 }
 
+/** Highest permission the caller holds on the repository, ignoring public visibility. */
+export async function repoPermission(
+  env: Env,
+  repo: RepoRow,
+  principal: AuthPrincipal | null
+): Promise<Permission | null> {
+  if (!principal) return null;
+  if (principal.roles.includes("admin") || principal.permissions.includes("*")) return "admin";
+  if (repo.owner_type === "user" && repo.owner_id === principal.id) return "admin";
+
+  let best = orgPermission(principal, repo);
+  const row = await env.DB.prepare(
+    `SELECT permission FROM repository_access
+     WHERE repo_id = ?1 AND subject_type = 'user' AND subject_id = ?2`
+  ).bind(repo.id, principal.id).first<{ permission: Permission }>();
+  if (row && (!best || rank[row.permission] > rank[best])) best = row.permission;
+  return best;
+}
+
+export function hasPermission(
+  repo: RepoRow,
+  permission: Permission | null,
+  required: Permission
+): boolean {
+  if (required === "read" && repo.visibility === "public") return true;
+  return !!permission && rank[permission] >= rank[required];
+}
+
 export async function canAccessRepo(
   env: Env,
   repo: RepoRow,
@@ -118,18 +147,27 @@ export async function canAccessRepo(
   required: Permission
 ): Promise<boolean> {
   if (required === "read" && repo.visibility === "public") return true;
-  if (!principal) return false;
+  return hasPermission(repo, await repoPermission(env, repo, principal), required);
+}
 
-  if (principal.roles.includes("admin") || principal.permissions.includes("*")) return true;
-  if (repo.owner_type === "user" && repo.owner_id === principal.id) return true;
+/**
+ * Enforce a permission inside a repository handler. Unauthenticated callers get
+ * 401; authenticated callers without access get 403 (the repo is already
+ * visible to them, otherwise the context loader would have 404ed).
+ */
+export function requirePermission(ctx: RepoContext, required: Permission): AuthPrincipal {
+  if (!ctx.principal) throw fail(401, "Sign in required");
+  if (!hasPermission(ctx.repo, ctx.permission, required)) {
+    throw fail(403, `${required} access to this repository is required`);
+  }
+  return ctx.principal;
+}
 
-  const inherited = orgPermission(principal, repo);
-  if (inherited && rank[inherited] >= rank[required]) return true;
+/** Signed-in caller who can at least read the repository. */
+export function requireParticipant(ctx: RepoContext): AuthPrincipal {
+  return requirePermission(ctx, "read");
+}
 
-  const row = await env.DB.prepare(
-    `SELECT permission FROM repository_access
-     WHERE repo_id = ?1 AND subject_type = 'user' AND subject_id = ?2`
-  ).bind(repo.id, principal.id).first<{ permission: Permission }>();
-
-  return !!row && rank[row.permission] >= rank[required];
+export function displayName(principal: AuthPrincipal): string {
+  return principal.username || principal.name || principal.id;
 }

@@ -17,4 +17,5 @@ jobs:
           node-version: 24
       - run: npm install
       - run: npm run check
+      - run: npm test
       - run: npx wrangler deploy --dry-run

@@ -1,31 +1,26 @@
-import { requireAuth, canAccessRepo } from "./auth";
-import { encryptSecret } from "./crypto";
-import { findRepo } from "./repos";
-import type { CiRunner, Env } from "./types";
+import { requirePermission } from "./auth.ts";
+import { encryptSecret } from "./crypto.ts";
+import { fail, json, noContent, readJson } from "./http.ts";
+import type { CiRunner, RepoContext } from "./types.ts";
 
-async function requireAdmin(request: Request, env: Env, owner: string, name: string) {
-  const principal = await requireAuth(request, env);
-  const repo = await findRepo(env, owner, name);
-  if (!repo) throw new Response("Not Found", { status: 404 });
-  if (!(await canAccessRepo(env, repo, principal, "admin"))) {
-    throw new Response("Forbidden", { status: 403 });
-  }
-  return { principal, repo };
-}
-
-export async function putSecret(request: Request, env: Env, owner: string, name: string, secretName: string): Promise<Response> {
-  const { repo } = await requireAdmin(request, env, owner, name);
-  if (!/^[A-Z_][A-Z0-9_]*$/.test(secretName)) {
+export async function putSecret(ctx: RepoContext, secretName: string): Promise<Response> {
+  requirePermission(ctx, "admin");
+  if (!/^[A-Z_][A-Z0-9_]*$/.test(secretName) || secretName.length > 100 || secretName.startsWith("INDS_")) {
     return Response.json({ error: "invalid_secret_name" }, { status: 400 });
   }
 
-  const body = await request.json() as { value?: string };
+  const body = await readJson<{ value: string }>(ctx.request, 128 * 1024);
   if (typeof body.value !== "string" || body.value.length === 0) {
     return Response.json({ error: "secret value is required" }, { status: 400 });
   }
+  if (body.value.length > 64 * 1024) throw fail(400, "secret value must be at most 64 KiB");
 
-  const encrypted = await encryptSecret(env, body.value);
-  await env.DB.prepare(
+  const count = await ctx.env.DB.prepare("SELECT COUNT(*) AS count FROM ci_secrets WHERE repo_id = ?1 AND name != ?2")
+    .bind(ctx.repo.id, secretName).first<{ count: number }>();
+  if ((count?.count ?? 0) >= 100) throw fail(400, "A repository can hold at most 100 secrets");
+
+  const encrypted = await encryptSecret(ctx.env, body.value);
+  await ctx.env.DB.prepare(
     `INSERT INTO ci_secrets (repo_id, name, ciphertext, nonce, key_version)
      VALUES (?1, ?2, ?3, ?4, ?5)
      ON CONFLICT(repo_id, name) DO UPDATE SET
@@ -33,38 +28,38 @@ export async function putSecret(request: Request, env: Env, owner: string, name:
        nonce = excluded.nonce,
        key_version = excluded.key_version,
        updated_at = CURRENT_TIMESTAMP`
-  ).bind(repo.id, secretName, encrypted.ciphertext, encrypted.nonce, encrypted.keyVersion).run();
+  ).bind(ctx.repo.id, secretName, encrypted.ciphertext, encrypted.nonce, encrypted.keyVersion).run();
 
-  return new Response(null, { status: 204 });
+  return noContent();
 }
 
-export async function listSecrets(request: Request, env: Env, owner: string, name: string): Promise<Response> {
-  const { repo } = await requireAdmin(request, env, owner, name);
-  const rows = await env.DB.prepare(
+export async function listSecrets(ctx: RepoContext): Promise<Response> {
+  requirePermission(ctx, "admin");
+  const rows = await ctx.env.DB.prepare(
     "SELECT name, key_version, created_at, updated_at FROM ci_secrets WHERE repo_id = ?1 ORDER BY name"
-  ).bind(repo.id).all();
+  ).bind(ctx.repo.id).all();
 
-  return Response.json({ secrets: rows.results });
+  return json({ secrets: rows.results });
 }
 
-export async function deleteSecret(request: Request, env: Env, owner: string, name: string, secretName: string): Promise<Response> {
-  const { repo } = await requireAdmin(request, env, owner, name);
-  await env.DB.prepare("DELETE FROM ci_secrets WHERE repo_id = ?1 AND name = ?2")
-    .bind(repo.id, secretName)
+export async function deleteSecret(ctx: RepoContext, secretName: string): Promise<Response> {
+  requirePermission(ctx, "admin");
+  await ctx.env.DB.prepare("DELETE FROM ci_secrets WHERE repo_id = ?1 AND name = ?2")
+    .bind(ctx.repo.id, secretName)
     .run();
-  return new Response(null, { status: 204 });
+  return noContent();
 }
 
-export async function setRunner(request: Request, env: Env, owner: string, name: string): Promise<Response> {
-  const { repo } = await requireAdmin(request, env, owner, name);
-  const body = await request.json() as { runner?: CiRunner };
+export async function setRunner(ctx: RepoContext): Promise<Response> {
+  requirePermission(ctx, "admin");
+  const body = await readJson<{ runner: CiRunner }>(ctx.request);
   if (body.runner !== "sandbox" && body.runner !== "container") {
     return Response.json({ error: "runner must be sandbox or container" }, { status: 400 });
   }
 
-  await env.DB.prepare(
+  await ctx.env.DB.prepare(
     "UPDATE repositories SET ci_runner = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2"
-  ).bind(body.runner, repo.id).run();
+  ).bind(body.runner, ctx.repo.id).run();
 
-  return Response.json({ runner: body.runner });
+  return json({ runner: body.runner });
 }

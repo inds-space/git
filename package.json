@@ -17,5 +17,7 @@
     "@types/node": "^24.10.0",
     "typescript": "^5.9.3",
     "wrangler": "^4.147.0"
-  }
+  },
+  "license": "MIT",
+  "description": "Git platform on Cloudflare for people and agents"
 }

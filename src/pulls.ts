@@ -2,6 +2,7 @@ import { dispatchMentions, dispatchPull, dispatchPullOpened } from "./agents.ts"
 import { displayName, hasPermission, repoPermission, requireArea, requireParticipant, requirePermission } from "./auth.ts";
 import { branchRef, isValidBranchName, openRemote, readRefs } from "./artifacts.ts";
 import { commitJson, comparison } from "./browse.ts";
+import { emptyPack } from "./commits.ts";
 import { fetchPack, listRefs, pushRefs, type GitRemote } from "./gitproto.ts";
 import { emit, repoJson } from "./hooks.ts";
 import { commitsSince, diffTrees, HistoryLimitError, mergeBase } from "./history.ts";
@@ -9,6 +10,7 @@ import { fail, json, readJson, text } from "./http.ts";
 import { buildMergeCommit, planMerge, rebaseCommits, type MergeMethod } from "./merge.ts";
 import { ZERO_SHA } from "./objects.ts";
 import { findRepo, findRepoById, repoPath } from "./repos.ts";
+import { scheduleIndex } from "./search/index.ts";
 import { canPushBranch } from "./tokens.ts";
 import {
   BODY_MAX,
@@ -16,7 +18,6 @@ import {
   findThread,
   insertNumbered,
   listThreads,
-  threadComments,
   TITLE_MAX,
   viewer,
   type ThreadRow,
@@ -60,7 +61,7 @@ export function fixedIssues(...texts: string[]): number[] {
  * Copy a cross-repository pull request's head commit into the base repository
  * as refs/pull/N/head, so diffs and merges only ever read the base repository.
  */
-async function syncForkHead(env: Env, repo: RepoRow, pull: PullRow, headRepo: RepoRow, headSha: string, baseRemote?: GitRemote): Promise<void> {
+export async function syncForkHead(env: Env, repo: RepoRow, pull: PullRow, headRepo: RepoRow, headSha: string, baseRemote?: GitRemote): Promise<void> {
   const remote = baseRemote ?? await openRemote(env, repo, "write");
   const baseRefs = await listRefs(remote);
   const current = baseRefs.refs.get(pullRef(pull.number)) ?? ZERO_SHA;
@@ -69,13 +70,16 @@ async function syncForkHead(env: Env, repo: RepoRow, pull: PullRow, headRepo: Re
   const present = await artifact.readCommit(headSha).catch(() => null);
   const haves = [...new Set([...baseRefs.refs.values()])].slice(0, 64);
   const pack = present ? null : await fetchPack(await openRemote(env, headRepo, "read"), [headSha], haves);
-  const { emptyPack } = await import("./commits.ts");
   const result = await pushRefs(remote, [{ ref: pullRef(pull.number), old: current, new: headSha }], pack ?? await emptyPack());
-  if (!result.ok) throw new Error(`could not sync pull request head: ${result.unpackError ?? result.refs.get(pullRef(pull.number))}`);
+  if (!result.ok) {
+    // A concurrent sync (push hook and page view) may have landed the same head.
+    if ((await listRefs(remote)).refs.get(pullRef(pull.number)) === headSha) return;
+    throw new Error(`could not sync pull request head: ${result.unpackError ?? result.refs.get(pullRef(pull.number))}`);
+  }
 }
 
 /** Paths a pull request changes, kept for overlap detection. */
-async function recordFiles(env: Env, repo: RepoRow, pull: PullRow, baseSha: string, headSha: string): Promise<void> {
+export async function recordFiles(env: Env, repo: RepoRow, pull: PullRow, baseSha: string, headSha: string): Promise<void> {
   using artifact = await env.ARTIFACTS.get(repo.artifact_name);
   let ancestor: string | null = null;
   try {
@@ -467,7 +471,6 @@ export async function mergePull(ctx: RepoContext, number: string): Promise<Respo
 async function afterMerge(env: Env, repo: RepoRow, branch: string, sha: string): Promise<void> {
   await env.DB.prepare("UPDATE repositories SET updated_at = CURRENT_TIMESTAMP, pushed_at = CURRENT_TIMESTAMP WHERE id = ?1").bind(repo.id).run();
   if (branch === repo.default_branch) {
-    const { scheduleIndex } = await import("./search/index.ts");
     await scheduleIndex(env, repo, sha).catch((error) => console.error("index scheduling failed", error));
   }
 }

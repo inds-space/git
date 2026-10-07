@@ -3,9 +3,8 @@
   "name": "inds-git",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-06",
-  // A CI job is one long Durable Object invocation (log streaming, masking,
-  // artifact upload), so allow more than the default 30s of CPU.
-  "limits": { "cpu_ms": 300000 },
+  // Merges, diffs and blame run in the Worker.
+  "limits": { "cpu_ms": 60000 },
   "observability": {
     "enabled": true,
     "logs": { "enabled": true }
@@ -24,45 +23,31 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Git LFS objects and release assets.
   "r2_buckets": [
     {
-      "binding": "CI_STORAGE",
-      "bucket_name": "git-ci"
+      "binding": "STORAGE",
+      "bucket_name": "git-storage"
     }
   ],
-  // CI jobs run in Linux sandboxes on Cloudflare Containers, one Durable
-  // Object (and one instance) per job. The images are the two runner profiles.
-  "containers": [
+  "ai": { "binding": "AI" },
+  // Code embeddings for semantic search: 1024 dimensions, cosine, with a
+  // number metadata index on repo_id.
+  "vectorize": [
     {
-      "class_name": "CiRunner",
-      "scheduling_policy": "durable_object",
-      "images": {
-        "sandbox": { "dockerfile": "./ci/sandbox.Dockerfile" },
-        "toolchain": { "dockerfile": "./ci/container.Dockerfile" }
-      }
+      "binding": "VECTORIZE",
+      "index_name": "git-code"
     }
   ],
-  "durable_objects": {
-    "bindings": [
-      {
-        "class_name": "CiRunner",
-        "name": "CI_RUNNER"
-      }
-    ]
-  },
-  "exports": {
-    "CiRunner": {
-      "type": "durable-object",
-      "storage": "sqlite"
-    }
-  },
   "workflows": [
     {
-      "name": "inds-git-ci",
-      "binding": "CI_WORKFLOW",
-      "class_name": "CiWorkflow"
+      "name": "inds-git-index",
+      "binding": "INDEXER",
+      "class_name": "IndexWorkflow"
     }
   ],
+  // Webhook retries and workspace cleanup.
+  "triggers": { "crons": ["*/5 * * * *"] },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -70,12 +55,64 @@
     "run_worker_first": [
       "/api/*",
       "/*/*.git*",
-      "/health"
+      "/health",
+      "/mcp",
+      "/llms.txt",
+      "/.well-known/*"
     ]
   },
   "vars": {
     "AUTH_ORIGIN": "https://auth.inds.space",
     "FORGE_ORIGIN": "https://git.inds.space",
-    "DEFAULT_CI_RUNNER": "sandbox"
+    "EMBEDDING_MODEL": "@cf/qwen/qwen3-embedding-0.6b"
+  },
+  "env": {
+    // Local development with `wrangler dev --env dev`: Git storage comes from
+    // the Artifacts emulator (node test/emulator/artifacts-server.ts 8790);
+    // semantic search is unavailable locally.
+    "dev": {
+      "name": "inds-git-dev",
+      "d1_databases": [
+        { "binding": "DB", "database_name": "git-forge-dev", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+      ],
+      "r2_buckets": [{ "binding": "STORAGE", "bucket_name": "git-dev-storage" }],
+      "workflows": [{ "name": "inds-git-dev-index", "binding": "INDEXER", "class_name": "IndexWorkflow" }],
+      "vars": {
+        "AUTH_ORIGIN": "https://auth.inds.space",
+        "FORGE_ORIGIN": "http://localhost:8787",
+        "ENVIRONMENT": "test",
+        "ARTIFACTS_EMULATOR": "http://127.0.0.1:8790",
+        // Fake identities for local development (bearer token -> principal).
+        "TEST_PRINCIPALS": "{\"alice-token\":{\"id\":\"u-alice\",\"username\":\"alice\",\"name\":\"Alice\",\"email\":\"alice@example.com\",\"organizations\":[{\"id\":\"o-acme\",\"name\":\"Acme\",\"slug\":\"acme\",\"role\":\"owner\"}]},\"bob-token\":{\"id\":\"u-bob\",\"username\":\"bob\",\"name\":\"Bob\",\"email\":\"bob@example.com\"},\"carol-token\":{\"id\":\"u-carol\",\"username\":\"carol\",\"name\":\"Carol\",\"email\":\"carol@example.com\"},\"alice-readonly\":{\"id\":\"u-alice\",\"username\":\"alice\",\"name\":\"Alice\",\"token\":{\"kind\":\"pat\",\"permission\":\"read\"}}}",
+        "FORGE_MASTER_KEY": "ZGV2LW9ubHktbWFzdGVyLWtleS0zMi1ieXRlcyEhISE="
+      }
+    },
+    // Isolated test deployment on workers.dev: its own database, Git
+    // namespace, bucket and index; requests need the TEST_GATE secret, and
+    // identities come from the TEST_PRINCIPALS secret instead of Auth.
+    "test": {
+      "name": "inds-git-test",
+      "workers_dev": true,
+      "artifacts": [{ "binding": "ARTIFACTS", "namespace": "git-test" }],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "git-forge-test",
+          "database_id": "ae539283-fd42-4270-86ce-b64d5d6cb427",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [{ "binding": "STORAGE", "bucket_name": "git-test-storage" }],
+      "ai": { "binding": "AI" },
+      "vectorize": [{ "binding": "VECTORIZE", "index_name": "git-test-code" }],
+      "workflows": [{ "name": "inds-git-test-index", "binding": "INDEXER", "class_name": "IndexWorkflow" }],
+      "triggers": { "crons": ["*/5 * * * *"] },
+      "vars": {
+        "AUTH_ORIGIN": "https://auth.inds.space",
+        "FORGE_ORIGIN": "https://inds-git-test.indishere-on.workers.dev",
+        "EMBEDDING_MODEL": "@cf/qwen/qwen3-embedding-0.6b",
+        "ENVIRONMENT": "test"
+      }
+    }
   }
 }

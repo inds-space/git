@@ -11,7 +11,7 @@ ALTER TABLE wiki_pages ADD COLUMN author_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE discussions ADD COLUMN closed_at TEXT;
 
 ALTER TABLE pull_requests ADD COLUMN merge_base_sha TEXT;
-ALTER TABLE pull_requests ADD COLUMN merge_method TEXT CHECK (merge_method IN ('merge', 'squash'));
+ALTER TABLE pull_requests ADD COLUMN merge_method TEXT CHECK (merge_method IN ('merge', 'squash', 'rebase'));
 ALTER TABLE pull_requests ADD COLUMN merged_by TEXT;
 ALTER TABLE pull_requests ADD COLUMN merged_at TEXT;
 ALTER TABLE pull_requests ADD COLUMN closed_at TEXT;

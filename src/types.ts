@@ -91,6 +91,8 @@ export interface Env {
   /** Test-only shared secret every request must carry as x-test-gate. */
   TEST_GATE?: string;
   EMBEDDING_MODEL?: string;
+  /** Development only: URL of the local Artifacts emulator (test/emulator). */
+  ARTIFACTS_EMULATOR?: string;
 }
 
 /** Everything a repository-scoped API handler needs. */

@@ -1,11 +1,11 @@
 import { authenticate, displayName, hasPermission, isOrgAdmin, isPlatformAdmin, repoPermission, requirePermission, requireUser } from "./auth.ts";
 import { branchRef, isArtifactsError, openRemote } from "./artifacts.ts";
-import { buildCommit } from "./commits.ts";
-import { applyChanges } from "./commits.ts";
+import { applyChanges, buildCommit } from "./commits.ts";
 import { pushRefs } from "./gitproto.ts";
 import { fail, json, noContent, pageParams, readJson, text } from "./http.ts";
 import { ZERO_SHA } from "./objects.ts";
 import { visibleRepos } from "./profiles.ts";
+import { deleteVectors, repoVectorIds } from "./search/index.ts";
 import type { AuthPrincipal, Env, RepoContext, RepoRow } from "./types.ts";
 
 // Owner segments that collide with Worker routes.
@@ -389,6 +389,8 @@ export async function deleteRepository(env: Env, exec: ExecutionContext, repo: R
     "SELECT id, artifact_name FROM repositories WHERE parent_id = ?1 AND kind = 'workspace'"
   ).bind(repo.id).all<{ id: number; artifact_name: string }>();
   const doomed = [repo, ...workspaces.results];
+  // Vector ids derive from the search rows the delete cascades away.
+  const vectorIds = await repoVectorIds(env, repo.id);
   await env.DB.batch([
     ...workspaces.results.map((ws) => env.DB.prepare("DELETE FROM repositories WHERE id = ?1").bind(ws.id)),
     env.DB.prepare("DELETE FROM code_fts WHERE repo_id = ?1").bind(repo.id),
@@ -405,7 +407,6 @@ export async function deleteRepository(env: Env, exec: ExecutionContext, repo: R
       if (page.objects.length) await env.STORAGE.delete(page.objects.map((object) => object.key));
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
-    const { deleteRepoVectors } = await import("./search/index.ts");
-    await deleteRepoVectors(env, repo.id).catch((error) => console.error("vector cleanup failed", error));
+    await deleteVectors(env, vectorIds).catch((error) => console.error("vector cleanup failed", error));
   })());
 }

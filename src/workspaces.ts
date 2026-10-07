@@ -1,4 +1,4 @@
-import { displayName, requirePermission } from "./auth.ts";
+import { requirePermission } from "./auth.ts";
 import { branchRef, openRemote, readRefs } from "./artifacts.ts";
 import { emptyPack } from "./commits.ts";
 import { listRefs, pushRefs } from "./gitproto.ts";
@@ -213,4 +213,3 @@ export async function workspaceTip(env: Env, workspace: WorkspaceRow): Promise<s
   return refs.refs.get(branchRef(workspace.branch)) ?? null;
 }
 
-export { displayName };

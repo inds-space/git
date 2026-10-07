@@ -1,12 +1,15 @@
-import { handleRepoApi, REPO_API } from "./api.ts";
-import { currentPrincipal, proxyAuthMachine } from "./auth.ts";
+import { handleApi } from "./app.ts";
+import { withDevBindings } from "./dev/artifacts-emulator.ts";
 import { isGitRequest, proxyGit } from "./git.ts";
+import { retryDeliveries } from "./hooks.ts";
 import { fail } from "./http.ts";
-import { createRepo, forgeOrigin, listRepos } from "./repos.ts";
+import { llmsTxt } from "./llms.ts";
+import { handleMcp, protectedResourceMetadata } from "./mcp.ts";
+import { forgeOrigin } from "./repos.ts";
 import type { Env } from "./types.ts";
+import { cleanupWorkspaces } from "./workspaces.ts";
 
-export { CiGitGateway, CiRunner } from "./ci/runner.ts";
-export { CiWorkflow } from "./ci/workflow.ts";
+export { IndexWorkflow } from "./search/indexer.ts";
 
 function handleError(error: unknown): Response {
   if (error instanceof Response) return error;
@@ -26,57 +29,63 @@ function checkOrigin(request: Request, env: Env, url: URL): void {
   if (origin !== url.origin && origin !== forgeOrigin(env)) throw fail(403, "Cross-origin request rejected");
 }
 
-export default {
-  async fetch(request: Request, env: Env, exec: ExecutionContext): Promise<Response> {
-    const url = new URL(request.url);
-
+/** Test deployments are private: every request carries the shared gate secret. */
+function checkTestGate(request: Request, env: Env): Response | null {
+  if (!env.TEST_GATE) return null;
+  const header = request.headers.get("x-test-gate");
+  const basicUser = (() => {
+    const auth = request.headers.get("authorization")?.match(/^Basic\s+(.+)$/i);
+    if (!auth) return null;
     try {
+      return atob(auth[1]).split(":")[0];
+    } catch {
+      return null;
+    }
+  })();
+  // Git clients can send the gate as the Basic-auth username.
+  if (header === env.TEST_GATE || basicUser === env.TEST_GATE) return null;
+  return new Response("Not Found", { status: 404 });
+}
+
+export default {
+  async fetch(request: Request, rawEnv: Env, exec: ExecutionContext): Promise<Response> {
+    const env = withDevBindings(rawEnv);
+    const url = new URL(request.url);
+    try {
+      const gated = checkTestGate(request, env);
+      if (gated) return gated;
+
       if (isGitRequest(url.pathname)) return await proxyGit(request, env, exec);
 
       if (request.method === "GET" && url.pathname === "/health") {
         return Response.json({ ok: true, service: "git.inds.space" });
       }
+      if (url.pathname === "/mcp") return await handleMcp(request, env, exec);
+      if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return protectedResourceMetadata(env);
+      }
+      if (url.pathname === "/llms.txt") {
+        return new Response(llmsTxt(forgeOrigin(env)), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" } });
+      }
 
       if (!url.pathname.startsWith("/api/")) {
         // Repository pages whose names look like Git paths (e.g. foo.github.io)
         // reach the Worker first; hand them to the single-page app.
+        if (!env.ASSETS) return new Response("Not Found", { status: 404 });
         return env.ASSETS.fetch(new Request(new URL("/", url), request));
       }
 
       checkOrigin(request, env, url);
-
-      if (request.method === "GET" && url.pathname === "/api/auth/me") {
-        return currentPrincipal(request, env);
-      }
-
-      if (url.pathname === "/api/auth/git-keys") {
-        if (request.method === "GET" || request.method === "POST") {
-          return proxyAuthMachine(request, env, "/api/machine/git-keys");
-        }
-        return new Response("Method Not Allowed", { status: 405 });
-      }
-
-      const gitKeyMatch = url.pathname.match(/^\/api\/auth\/git-keys\/([^/]+)$/);
-      if (gitKeyMatch && request.method === "DELETE") {
-        return proxyAuthMachine(
-          request,
-          env,
-          "/api/machine/git-keys/" + encodeURIComponent(decodeURIComponent(gitKeyMatch[1])),
-        );
-      }
-
-      if (url.pathname === "/api/repos") {
-        if (request.method === "GET") return listRepos(request, env);
-        if (request.method === "POST") return createRepo(request, env);
-        return new Response("Method Not Allowed", { status: 405 });
-      }
-
-      const repoMatch = url.pathname.match(REPO_API);
-      if (repoMatch) return await handleRepoApi(request, env, exec, repoMatch);
-
-      return Response.json({ error: "Not found" }, { status: 404 });
+      return await handleApi(request, env, exec, url);
     } catch (error) {
       return handleError(error);
     }
-  }
+  },
+
+  async scheduled(_controller: ScheduledController, rawEnv: Env, exec: ExecutionContext): Promise<void> {
+    const env = withDevBindings(rawEnv);
+    exec.waitUntil(Promise.allSettled([retryDeliveries(env), cleanupWorkspaces(env)]).then((results) => {
+      for (const result of results) if (result.status === "rejected") console.error("scheduled task failed", result.reason);
+    }));
+  },
 } satisfies ExportedHandler<Env>;

@@ -8,14 +8,14 @@
     "deploy": "wrangler deploy",
     "types": "wrangler types",
     "check": "wrangler types && tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "test:e2e": "node --test --test-concurrency=1 test/e2e.ts",
+    "dev:emulator": "node test/emulator/artifacts-server.ts 8790 .wrangler/artifacts-emulator",
+    "dev:local": "wrangler dev --env dev"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",
     "typescript": "^5.9.3",
     "wrangler": "^4.147.0"
-  },
-  "dependencies": {
-    "yaml": "^2.9.1"
   }
 }

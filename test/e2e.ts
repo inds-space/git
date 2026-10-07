@@ -370,6 +370,31 @@ describe("forge end to end", () => {
     assert.equal(closed.item.state, "closed");
   });
 
+  test("agent bridge: an assigned issue becomes a pull request with no human steps", { skip: LIVE && "needs a public bridge URL" }, async () => {
+    const bridge = spawn(process.execPath, [join(ROOT, "examples/agent-bridge/bridge.ts")], {
+      env: {
+        ...process.env, PORT: "8789", AGENT_SECRET: "bridge-secret-bridge-secret",
+        AGENT_COMMAND: `printf '\\nHandled by the bridge.\\n' >> README.md && git commit -qam "Note from the bridge"`,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    try {
+      await new Promise((resolve) => bridge.stdout!.once("data", resolve));
+      await ok(ALICE, "POST", `/api/repos/alice/${R}/hooks`, { kind: "agent", name: "bridgebot", url: "http://127.0.0.1:8789/", secret: "bridge-secret-bridge-secret" });
+      const issue = await ok(ALICE, "POST", `/api/repos/alice/${R}/issues`, { title: "Add a note to the README" });
+      await ok(ALICE, "PATCH", `/api/repos/alice/${R}/issues/${issue.item.number}`, { assignedAgent: "bridgebot" });
+      const pull = await eventually(async () => {
+        const pulls = await ok(ALICE, "GET", `/api/repos/alice/${R}/pulls`);
+        return pulls.items.find((item: any) => item.agent === "bridgebot");
+      }, "bridge pull request", 60000);
+      assert.equal(pull.body, `Fixes #${issue.item.number}`);
+      const files = await ok(ALICE, "GET", `/api/repos/alice/${R}/pulls/${pull.number}/files`);
+      assert.deepEqual(files.files.map((file: any) => file.path), ["README.md"]);
+    } finally {
+      bridge.kill();
+    }
+  });
+
   test("deploy keys, archive, rename and default branch", async () => {
     const key = await ok(ALICE, "POST", `/api/repos/alice/${R}/keys`, { title: "ci", permission: "read" });
     await sh(work, "clone", "-q", cloneUrl(key.token, `alice/${R}`), "via-key");

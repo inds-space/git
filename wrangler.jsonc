@@ -6,6 +6,9 @@
   // Outbound fetches (webhooks, imports) always go over the public internet,
   // including to other Workers on this account.
   "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "git.inds.space", "custom_domain": true }],
   // Merges, diffs and blame run in the Worker.
   "limits": { "cpu_ms": 60000 },
   "observability": {
@@ -96,6 +99,7 @@
     "test": {
       "name": "inds-git-test",
       "workers_dev": true,
+      "routes": [],
       "artifacts": [{ "binding": "ARTIFACTS", "namespace": "git-test" }],
       "d1_databases": [
         {

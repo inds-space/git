@@ -48,7 +48,7 @@ export function Branches({ tab }: { tab: "branches" | "tags" }) {
         {tab === "tags" && ctx.can("write") && <Button href={`${ctx.base}/releases/new`} icon="tag">New release</Button>}
       </div>
       <ErrorState error={ctx.branches.error} retry={ctx.branches.reload} />
-      {!data ? <div class="box"><Skeleton rows={6} /></div> : tab === "branches" ? (
+      {!data ? (!ctx.branches.error && <div class="box"><Skeleton rows={6} /></div>) : tab === "branches" ? (
         branches.length ? (
           <ul class="list box">
             {branches.map((branch) => (

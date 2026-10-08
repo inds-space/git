@@ -84,9 +84,13 @@ function Landing() {
 
 function Dashboard({ me }: { me: Principal }) {
   const [filter, setFilter] = useState("");
-  const mine = useApi<{ repositories: Repo[] }>(me.username ? `/api/owners/${encodeURIComponent(me.username)}${qs({ per_page: 100 })}` : null);
+  // Repositories owned by the viewer or their organizations, most recently updated first.
+  const mine = useApi<{ repositories: Repo[] }>(`/api/repos${qs({ per_page: 100 })}`);
   const recent = useApi<{ repositories: Repo[]; hasMore: boolean }>(`/api/repos${qs({ per_page: 20 })}`);
-  const own = (mine.data?.repositories ?? []).filter((repo) => repo.name.toLowerCase().includes(filter.toLowerCase()));
+  const owners = new Set([me.username, ...me.organizations.map((org) => org.slug)].filter(Boolean).map((slug) => slug!.toLowerCase()));
+  const own = (mine.data?.repositories ?? [])
+    .filter((repo) => owners.has(repo.owner_slug.toLowerCase()))
+    .filter((repo) => `${repo.owner_slug}/${repo.name}`.toLowerCase().includes(filter.toLowerCase()));
   const handle = me.username ?? me.name;
 
   return (

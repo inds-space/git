@@ -423,7 +423,6 @@ a.agent-pill:hover { text-decoration: none; filter: brightness(1.15); }
 .blame td { padding: 0; vertical-align: top; }
 .blame .blame-info { width: 320px; min-width: 320px; max-width: 320px; padding: 0 12px; border-right: 1px solid var(--border); font: 12px/20px Inter, system-ui, sans-serif; }
 .blame .blame-start td { border-top: 1px solid var(--border); }
-.blame .blame-start .blame-info { padding-top: 6px; padding-bottom: 6px; }
 .blame .blame-commit { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .blame .blame-commit a { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .blame .blame-commit a:hover { color: var(--accent); }

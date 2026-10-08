@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, useApi } from "../lib/api";
+import { api, ApiError, useApi } from "../lib/api";
 import { plural, title } from "../lib/format";
 import { useRepo } from "../lib/repo";
 import { navigate } from "../lib/router";
@@ -21,7 +21,7 @@ const SECTIONS: Array<{ id: string; label: string; icon: IconName; group?: strin
 export function RepoSettings({ section }: { section: string }) {
   const ctx = useRepo();
   useEffect(() => title(`Settings · ${ctx.owner}/${ctx.name}`), []);
-  if (ctx.info.permission !== "admin") return <ErrorState error={Object.assign(new Error("You need admin access to change settings."), { status: 403 })} />;
+  if (ctx.info.permission !== "admin") return <ErrorState error={new ApiError(403, "You need admin access to change settings.")} />;
   return (
     <div class="settings">
       <nav class="settings-nav" aria-label="Settings">
@@ -256,7 +256,7 @@ function Collaborators() {
         <p class="muted small" style={{ width: "100%" }}>{PERMISSION_HELP[permission]}</p>
       </form>
       <ErrorState error={people.error} retry={people.reload} />
-      {!people.data ? <div class="box"><Skeleton rows={3} /></div> : people.data.collaborators.length ? (
+      {!people.data ? (!people.error && <div class="box"><Skeleton rows={3} /></div>) : people.data.collaborators.length ? (
         <ul class="list box">
           {people.data.collaborators.map((person) => (
             <li key={person.id}>
@@ -345,7 +345,7 @@ function DeployKeys() {
         <Button type="submit" variant="primary" busy={busy} disabled={!keyTitle.trim()}>Add deploy key</Button>
       </form>
       <ErrorState error={keys.error} retry={keys.reload} />
-      {!keys.data ? <div class="box"><Skeleton rows={2} /></div> : keys.data.keys.length ? (
+      {!keys.data ? (!keys.error && <div class="box"><Skeleton rows={2} /></div>) : keys.data.keys.length ? (
         <ul class="list box">
           {keys.data.keys.map((key) => (
             <li key={key.id}>
@@ -387,7 +387,7 @@ function SearchIndex() {
       <h2>Code search</h2>
       <p>The default branch is indexed after every push, for exact search and for meaning-based search used by agents.</p>
       <ErrorState error={status.error} retry={status.reload} />
-      {!data ? <div class="box"><Skeleton rows={2} /></div> : (
+      {!data ? (!status.error && <div class="box"><Skeleton rows={2} /></div>) : (
         <div class="box box-body stack">
           <dl class="kv">
             <dt>Status</dt><dd><Badge kind={data.index.status === "idle" ? (data.index.error ? "warn" : "good") : data.index.status === "indexing" ? "accent" : "muted"}>{data.index.status === "idle" ? "Up to date" : data.index.status === "indexing" ? "Indexing…" : "Not indexed yet"}</Badge></dd>

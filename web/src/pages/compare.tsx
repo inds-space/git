@@ -32,6 +32,8 @@ export function Compare({ spec }: { spec: string }) {
   const [forkOwner, forkName] = headRepo.split("/");
   const forkBranches = useApi<Branches>(crossRepo && forkOwner && forkName ? repoApi(forkOwner, forkName, "/branches") : null);
   const comparison = useApi<Comparison>(head && !crossRepo ? ctx.api("/compare" + qs({ base, head })) : null);
+  const openPulls = useApi<{ items: Pull[] }>(head ? ctx.api("/pulls" + qs({ state: "open", per_page: 100 })) : null);
+  const existing = openPulls.data?.items.find((pull) => pull.head_branch === head && pull.base_branch === base && (crossRepo ? pull.head_repository?.toLowerCase() === headRepo.toLowerCase() : !pull.cross_repository));
 
   const [titleText, setTitleText] = useState("");
   const [body, setBody] = useState("");
@@ -119,7 +121,13 @@ export function Compare({ spec }: { spec: string }) {
           <ErrorState error={comparison.error} retry={comparison.reload} />
           {nothing && <Notice kind="info">There isn't anything to compare: {head} has no commits that {base} doesn't already have.</Notice>}
           {crossRepo && <Notice kind="info" icon="fork">Changes from {headRepo} are copied into this repository when you open the pull request; the diff appears there.</Notice>}
-          {canOpen && ctx.info.repository.archived === 0 && (
+          {existing && (
+            <Notice kind="info" icon="pull">
+              <span><a href={`${ctx.base}/pull/${existing.number}`}><strong>#{existing.number} {existing.title}</strong></a> already proposes {head} for {base}.</span>
+              <Button size="sm" href={`${ctx.base}/pull/${existing.number}`}>View pull request</Button>
+            </Notice>
+          )}
+          {canOpen && !existing && ctx.info.repository.archived === 0 && (
             <div class="composer" style={{ paddingTop: 0 }}>
               {me && <Avatar name={me.username ?? me.name} src={me.image} size={40} />}
               <div class="comment-box">

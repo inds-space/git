@@ -1,4 +1,6 @@
 const app = document.querySelector("#app");
+const topnav = document.querySelector(".topnav");
+let principal;
 
 function esc(value = "") {
   return String(value)
@@ -6,6 +8,13 @@ function esc(value = "") {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
 }
 
 async function api(path, options = {}) {
@@ -19,8 +28,35 @@ async function api(path, options = {}) {
 
   if (response.status === 204) return null;
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(body?.error || response.statusText || "Request failed");
+  if (!response.ok) throw new ApiError(body?.error || response.statusText || "Request failed", response.status);
   return body;
+}
+
+function signIn(returnTo = location.href) {
+  location.assign("https://auth.inds.space/sign-in?returnTo=" + encodeURIComponent(returnTo));
+}
+
+async function loadPrincipal(force = false) {
+  if (!force && principal !== undefined) return principal;
+  const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
+  if (!response.ok) principal = null;
+  else principal = (await response.json()).principal;
+  renderNav();
+  return principal;
+}
+
+function renderNav() {
+  if (!topnav) return;
+  topnav.innerHTML = principal ? `
+    <a data-nav href="/">Repositories</a>
+    <a data-nav href="/tokens">Tokens</a>
+    <a href="https://myaccount.inds.space/">${esc(principal.username || principal.name)}</a>
+    <a data-nav href="/new" class="button compact">New</a>
+  ` : `
+    <a data-nav href="/">Repositories</a>
+    <button id="sign-in" class="button compact">Sign in</button>
+  `;
+  document.querySelector("#sign-in")?.addEventListener("click", () => signIn());
 }
 
 function navigate(path) {
@@ -61,9 +97,11 @@ async function home() {
     <div class="page-head">
       <div>
         <h1>Repositories</h1>
-        <p class="subtle">Your Git repos. Nothing else screaming for attention.</p>
+        <p class="subtle">Git hosting without the dashboard landfill.</p>
       </div>
-      <a data-nav class="button primary" href="/new">New repository</a>
+      ${principal
+        ? '<a data-nav class="button primary" href="/new">New repository</a>'
+        : '<button id="home-sign-in" class="button primary">Sign in to create</button>'}
     </div>
     ${data.repositories.length ? `
       <div class="list">
@@ -85,26 +123,52 @@ async function home() {
     ` : `
       <section class="empty-state">
         <h2>No repositories</h2>
-        <p>Create the first one. The database is tragically empty.</p>
-        <a data-nav class="button primary" href="/new">New repository</a>
+        <p>${principal ? "Create the first one." : "No public repositories yet."}</p>
       </section>
     `}
   `;
+  document.querySelector("#home-sign-in")?.addEventListener("click", () => signIn(location.origin + "/new"));
 }
 
-function newRepo() {
+async function newRepo() {
+  const me = await loadPrincipal();
+  if (!me) {
+    signIn();
+    return;
+  }
+
+  const owners = [];
+  if (me.username) owners.push({ type: "user", slug: me.username, label: me.username });
+  for (const org of me.organizations || []) {
+    const roles = String(org.role || "").split(",").map(role => role.trim());
+    if (roles.includes("owner") || roles.includes("admin")) {
+      owners.push({ type: "org", slug: org.slug, label: org.slug + " (organization)" });
+    }
+  }
+
+  if (!owners.length) {
+    app.innerHTML = `
+      <section class="empty-state">
+        <h2>No repository owner available</h2>
+        <p>Add a username to your IND's Space account or become an organization owner/admin.</p>
+      </section>
+    `;
+    return;
+  }
+
   app.innerHTML = `
     <div class="page-head">
       <div>
         <h1>Create repository</h1>
-        <p class="subtle">Minimal defaults. You can ruin it with complexity later.</p>
+        <p class="subtle">Four choices. Somehow GitHub needs an entire novella for this.</p>
       </div>
     </div>
     <form class="form" id="new-repo-form">
       <div class="field">
         <label for="owner">Owner</label>
-        <input id="owner" name="owner" placeholder="IND" autocomplete="off" />
-        <div class="help">Leave blank to use your account username.</div>
+        <select id="owner" name="owner">
+          ${owners.map(owner => `<option value="${esc(owner.type)}:${esc(owner.slug)}">${esc(owner.label)}</option>`).join("")}
+        </select>
       </div>
       <div class="field">
         <label for="name">Repository name</label>
@@ -127,7 +191,6 @@ function newRepo() {
           <option value="sandbox">Sandbox</option>
           <option value="container">Container</option>
         </select>
-        <div class="help">Sandbox is the default. Repositories can change this later.</div>
       </div>
       <button class="button primary" type="submit">Create repository</button>
       <p class="help" id="form-error"></p>
@@ -139,11 +202,13 @@ function newRepo() {
     const form = new FormData(event.currentTarget);
     const error = document.querySelector("#form-error");
     error.textContent = "";
+    const [ownerType, owner] = String(form.get("owner")).split(":", 2);
     try {
       const result = await api("/api/repos", {
         method: "POST",
         body: JSON.stringify({
-          owner: form.get("owner") || undefined,
+          ownerType,
+          owner,
           name: form.get("name"),
           description: form.get("description"),
           visibility: form.get("visibility"),
@@ -152,9 +217,115 @@ function newRepo() {
       });
       navigate(`/${result.repository.owner_slug}/${result.repository.name}`);
     } catch (e) {
+      if (e.status === 401) return signIn();
       error.textContent = e.message;
     }
   });
+}
+
+async function tokensPage() {
+  const me = await loadPrincipal();
+  if (!me) {
+    signIn();
+    return;
+  }
+
+  const data = await api("/api/auth/git-keys");
+  app.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>Git access tokens</h1>
+        <p class="subtle">Use these as your HTTPS Git password. Tokens are issued by auth.inds.space, not stored by the forge.</p>
+      </div>
+    </div>
+
+    <section class="panel" style="margin-bottom:20px">
+      <div class="panel-head"><strong>New token</strong></div>
+      <div class="panel-body">
+        <form id="token-form" class="form">
+          <div class="field">
+            <label for="token-name">Name</label>
+            <input id="token-name" name="name" value="Git on my device" maxlength="80" required />
+          </div>
+          <div class="field">
+            <label for="token-expiry">Expires</label>
+            <select id="token-expiry" name="expiresIn">
+              <option value="2592000">30 days</option>
+              <option value="7776000" selected>90 days</option>
+              <option value="31536000">1 year</option>
+            </select>
+          </div>
+          <button class="button primary" type="submit">Create token</button>
+          <div class="help" id="token-error"></div>
+        </form>
+        <div id="created-token"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><strong>Active tokens</strong></div>
+      <div id="token-list">
+        ${data.keys.length ? data.keys.map(key => `
+          <div class="repo-row">
+            <div>
+              <strong>${esc(key.name || "Git access token")}</strong>
+              <div class="repo-description">
+                ${esc(key.start || "token")}… · created ${esc(new Date(key.createdAt).toLocaleDateString())}
+                ${key.expiresAt ? " · expires " + esc(new Date(key.expiresAt).toLocaleDateString()) : ""}
+              </div>
+            </div>
+            <button class="button compact revoke-token" data-id="${esc(key.id)}">Revoke</button>
+          </div>
+        `).join("") : '<div class="panel-body muted">No Git tokens.</div>'}
+      </div>
+    </section>
+
+    <section style="margin-top:20px">
+      <h2>Use it</h2>
+      <div class="code-block">git clone https://${esc(me.username || "USERNAME")}@git.inds.space/OWNER/REPO.git</div>
+      <p class="help">When Git asks for a password, paste the token. The username is only for the Git credential prompt; Auth validates the token.</p>
+    </section>
+  `;
+
+  document.querySelector("#token-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const error = document.querySelector("#token-error");
+    const created = document.querySelector("#created-token");
+    error.textContent = "";
+    try {
+      const result = await api("/api/auth/git-keys", {
+        method: "POST",
+        body: JSON.stringify({
+          name: form.get("name"),
+          expiresIn: Number(form.get("expiresIn"))
+        })
+      });
+      created.innerHTML = `
+        <div style="margin-top:18px">
+          <strong>Copy this token now. It will not be shown again.</strong>
+          <div class="clone" style="margin-top:8px">
+            <input id="new-token-value" readonly value="${esc(result.key)}" />
+            <button id="copy-token" class="button" type="button">Copy</button>
+          </div>
+        </div>
+      `;
+      document.querySelector("#copy-token").addEventListener("click", async () => {
+        await navigator.clipboard.writeText(result.key);
+        document.querySelector("#copy-token").textContent = "Copied";
+      });
+    } catch (e) {
+      error.textContent = e.message;
+    }
+  });
+
+  for (const button of document.querySelectorAll(".revoke-token")) {
+    button.addEventListener("click", async () => {
+      if (!confirm("Revoke this Git token?")) return;
+      await api("/api/auth/git-keys/" + encodeURIComponent(button.dataset.id), { method: "DELETE" });
+      await tokensPage();
+    });
+  }
 }
 
 async function repoPage(owner, name, section = "code") {
@@ -196,6 +367,7 @@ async function repoPage(owner, name, section = "code") {
           <input id="clone-url" readonly value="${esc(cloneUrl)}" />
           <button id="copy-clone" class="button">Copy</button>
         </div>
+        ${principal ? '<p class="help">Private repositories use a Git access token as the HTTPS password.</p>' : ""}
       </section>
     `;
   } else if (section === "settings") {
@@ -260,6 +432,7 @@ async function repoPage(owner, name, section = "code") {
       });
       message.textContent = "Saved.";
     } catch (e) {
+      if (e.status === 401) return signIn();
       message.textContent = e.message;
     }
   });
@@ -270,8 +443,11 @@ async function render() {
   const parts = location.pathname.split("/").filter(Boolean);
 
   try {
+    await loadPrincipal();
+
     if (parts.length === 0) return home();
     if (parts.length === 1 && parts[0] === "new") return newRepo();
+    if (parts.length === 1 && parts[0] === "tokens") return tokensPage();
 
     if (parts.length >= 2) {
       const [owner, name, sub] = parts;
@@ -288,6 +464,18 @@ async function render() {
 
     app.innerHTML = '<section class="empty-state"><h2>404</h2><p>Nothing here.</p></section>';
   } catch (error) {
+    if (error.status === 401) {
+      app.innerHTML = `
+        <section class="empty-state">
+          <h2>Sign in required</h2>
+          <p>This repository is private or the action needs your IND's Space account.</p>
+          <button id="error-sign-in" class="button primary">Sign in</button>
+        </section>
+      `;
+      document.querySelector("#error-sign-in")?.addEventListener("click", () => signIn());
+      return;
+    }
+
     app.innerHTML = `
       <section class="empty-state">
         <h2>Could not load</h2>

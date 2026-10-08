@@ -1,57 +1,95 @@
-import { isGitRequest, proxyGit } from "./git";
-import { createRepo, getRepo, listRepos } from "./repos";
-import { deleteSecret, listSecrets, putSecret, setRunner } from "./settings";
-import type { Env } from "./types";
+import { handleApi } from "./app.ts";
+import { withDevBindings } from "./dev/artifacts-emulator.ts";
+import { isGitRequest, proxyGit } from "./git.ts";
+import { retryDeliveries } from "./hooks.ts";
+import { fail } from "./http.ts";
+import { llmsTxt } from "./llms.ts";
+import { handleMcp, protectedResourceMetadata } from "./mcp.ts";
+import { forgeOrigin } from "./repos.ts";
+import type { Env } from "./types.ts";
+import { cleanupWorkspaces } from "./workspaces.ts";
+
+export { IndexWorkflow } from "./search/indexer.ts";
 
 function handleError(error: unknown): Response {
   if (error instanceof Response) return error;
+  if (error instanceof URIError) return Response.json({ error: "Malformed URL" }, { status: 400 });
   console.error(error);
   return Response.json({ error: "internal_error" }, { status: 500 });
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
+/**
+ * Browser sessions ride on a cookie shared across *.inds.space, so state
+ * changes must come from the forge's own pages.
+ */
+function checkOrigin(request: Request, env: Env, url: URL): void {
+  if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return;
+  if (!request.headers.get("cookie")) return;
+  const origin = request.headers.get("origin");
+  if (origin !== url.origin && origin !== forgeOrigin(env)) throw fail(403, "Cross-origin request rejected");
+}
 
+/** Test deployments are private: every request carries the shared gate secret. */
+function checkTestGate(request: Request, env: Env): Response | null {
+  if (!env.TEST_GATE) return null;
+  const header = request.headers.get("x-test-gate");
+  const basicUser = (() => {
+    const auth = request.headers.get("authorization")?.match(/^Basic\s+(.+)$/i);
+    if (!auth) return null;
     try {
-      if (isGitRequest(url.pathname)) return proxyGit(request, env);
+      return atob(auth[1]).split(":")[0];
+    } catch {
+      return null;
+    }
+  })();
+  // Git clients can send the gate as the Basic-auth username.
+  if (header === env.TEST_GATE || basicUser === env.TEST_GATE) return null;
+  // Git asks anonymously first and only sends credentials after a challenge.
+  if (isGitRequest(new URL(request.url).pathname)) {
+    return new Response("Authentication required", { status: 401, headers: { "www-authenticate": 'Basic realm="git.inds.space test"' } });
+  }
+  return new Response("Not Found", { status: 404 });
+}
+
+export default {
+  async fetch(request: Request, rawEnv: Env, exec: ExecutionContext): Promise<Response> {
+    const env = withDevBindings(rawEnv);
+    const url = new URL(request.url);
+    try {
+      const gated = checkTestGate(request, env);
+      if (gated) return gated;
+
+      if (isGitRequest(url.pathname)) return await proxyGit(request, env, exec);
 
       if (request.method === "GET" && url.pathname === "/health") {
         return Response.json({ ok: true, service: "git.inds.space" });
       }
-
-      if (url.pathname === "/api/repos") {
-        if (request.method === "GET") return listRepos(request, env);
-        if (request.method === "POST") return createRepo(request, env);
-        return new Response("Method Not Allowed", { status: 405 });
+      if (url.pathname === "/mcp") return await handleMcp(request, env, exec);
+      if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return protectedResourceMetadata(env);
+      }
+      if (url.pathname === "/llms.txt") {
+        return new Response(llmsTxt(forgeOrigin(env)), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" } });
       }
 
-      const repoMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)$/);
-      if (repoMatch && request.method === "GET") {
-        return getRepo(request, env, repoMatch[1], repoMatch[2]);
+      if (!url.pathname.startsWith("/api/")) {
+        // Repository pages whose names look like Git paths (e.g. foo.github.io)
+        // reach the Worker first; hand them to the single-page app.
+        if (!env.ASSETS) return new Response("Not Found", { status: 404 });
+        return env.ASSETS.fetch(new Request(new URL("/", url), request));
       }
 
-      const runnerMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)\/settings\/runner$/);
-      if (runnerMatch && request.method === "PUT") {
-        return setRunner(request, env, runnerMatch[1], runnerMatch[2]);
-      }
-
-      const secretsMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)\/secrets(?:\/([^/]+))?$/);
-      if (secretsMatch) {
-        const [, owner, name, secretName] = secretsMatch;
-        if (!secretName && request.method === "GET") return listSecrets(request, env, owner, name);
-        if (secretName && request.method === "PUT") return putSecret(request, env, owner, name, secretName);
-        if (secretName && request.method === "DELETE") return deleteSecret(request, env, owner, name, secretName);
-        return new Response("Method Not Allowed", { status: 405 });
-      }
-
-      return Response.json({
-        service: "git.inds.space",
-        version: "0.0.1",
-        status: "building"
-      }, { status: 404 });
+      checkOrigin(request, env, url);
+      return await handleApi(request, env, exec, url);
     } catch (error) {
       return handleError(error);
     }
-  }
+  },
+
+  async scheduled(_controller: ScheduledController, rawEnv: Env, exec: ExecutionContext): Promise<void> {
+    const env = withDevBindings(rawEnv);
+    exec.waitUntil(Promise.allSettled([retryDeliveries(env), cleanupWorkspaces(env)]).then((results) => {
+      for (const result of results) if (result.status === "rejected") console.error("scheduled task failed", result.reason);
+    }));
+  },
 } satisfies ExportedHandler<Env>;

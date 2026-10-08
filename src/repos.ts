@@ -8,8 +8,8 @@ import { visibleRepos } from "./profiles.ts";
 import { deleteVectors, repoVectorIds } from "./search/index.ts";
 import type { AuthPrincipal, Env, RepoContext, RepoRow } from "./types.ts";
 
-// Owner segments that collide with Worker routes.
-const RESERVED_OWNERS = new Set(["api", "mcp", "health", ".well-known"]);
+// Owner segments that collide with Worker routes or app pages.
+const RESERVED_OWNERS = new Set(["api", "mcp", "health", ".well-known", "new", "explore", "search", "settings", "docs", "assets"]);
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 export function forgeOrigin(env: Env): string {

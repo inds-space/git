@@ -91,7 +91,7 @@ function Tokens() {
       )}
       {creating && <TokenForm onCancel={() => setCreating(false)} onCreated={(value) => { setCreated(value); setCreating(false); keys.reload(); }} />}
       <ErrorState error={keys.error} retry={keys.reload} />
-      {!keys.data ? <div class="box"><Skeleton rows={3} /></div> : keys.data.keys.length ? (
+      {!keys.data ? (!keys.error && <div class="box"><Skeleton rows={3} /></div>) : keys.data.keys.length ? (
         <ul class="list box">
           {keys.data.keys.map((key) => {
             const expired = key.expiresAt && new Date(key.expiresAt).getTime() < Date.now();

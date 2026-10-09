@@ -87,6 +87,11 @@ npm test             # unit tests (Git engine against real git via git http-back
 npm run test:e2e     # the whole platform: Workers runtime + real git + Artifacts emulator
 ```
 
+The web app lives in `web/` (Preact, built with esbuild into `public/`):
+`npm run build`, or `npm run dev:web` to rebuild on change. Locally, sign in by
+running `localStorage.setItem("inds-dev-token", "alice-token")` in the browser
+console.
+
 Artifacts only runs on Cloudflare, so local development uses an emulator
 (`test/emulator/artifacts-server.ts`: bare repositories and `git http-backend`):
 
@@ -115,23 +120,20 @@ E2E_BASE=https://inds-git-test.<subdomain>.workers.dev E2E_GATE=... E2E_SINK=<we
 
 ## Deployment
 
-**Do not deploy until Auth PR #11 (and the platform Auth branch) is deployed
-and its endpoints are smoke-tested.** Auth is deployed manually with Wrangler.
+Production (`inds-git`, served on git.inds.space) deploys from `master`
+through Workers Builds: `npm ci && npm run build && npm run check && npm test`,
+then `npx wrangler deploy`. Merging to `master` is a production deploy.
 
-Then, for the forge:
+D1 migrations are not applied by the build. Apply new ones to `git-forge`
+before merging:
 
-1. Create the resources (once):
-   ```bash
-   npx wrangler r2 bucket create git-storage
-   npx wrangler vectorize create git-code --dimensions=1024 --metric=cosine
-   npx wrangler vectorize create-metadata-index git-code --propertyName=repo_id --type=number
-   ```
-2. `npx wrangler secret put FORGE_MASTER_KEY` — base64 of 32 random bytes
-   (`openssl rand -base64 32`); it encrypts webhook secrets.
-3. `npx wrangler d1 migrations apply git-forge --remote`
-4. `npx wrangler deploy`
-5. Smoke test: public and private clone, push, web edit, a pull request merge,
-   a webhook delivery, code search, and the MCP server with an OAuth client.
+```bash
+npx wrangler d1 migrations apply git-forge --remote
+```
+
+The R2 bucket `git-storage`, the Vectorize index `git-code` (1024 dimensions,
+cosine, `repo_id` number metadata index) and the `FORGE_MASTER_KEY` secret
+already exist; secrets survive deploys.
 
 ## License
 

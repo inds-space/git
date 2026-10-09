@@ -19,7 +19,7 @@ git client / browser / agent / MCP client
    ├─ /api/*                     REST API (src/app.ts → src/api.ts)
    ├─ /mcp                       MCP server, a wrapper over the REST API (src/mcp.ts)
    ├─ /.well-known/oauth-protected-resource, /llms.txt
-   └─ everything else            single-page frontend (static assets)
+   └─ everything else            web app (web/, Preact, built into public/ as static assets)
 ```
 
 Identity always comes from auth.inds.space (`/api/machine/principal`): session

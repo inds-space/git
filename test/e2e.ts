@@ -517,4 +517,87 @@ describe("forge end to end", () => {
     assert.equal((await api(CAROL, "GET", `/api/repos/acme/${R}-secret`)).status, 404);
     assert.equal((await api(ALICE, "GET", `/api/repos/acme/${R}-secret`)).status, 200);
   });
+
+  test("mirrors: imported threads keep numbers, authors and dates; re-imports update in place", async () => {
+    const M = `${R}-mirror`;
+    const path = `/api/repos/alice/${M}`;
+    await ok(ALICE, "POST", "/api/repos", { name: M, visibility: "private" });
+    await ok(ALICE, "PUT", `${path}/collaborators/bob`, { permission: "write" });
+    // Only admins import.
+    assert.equal((await api(BOB, "POST", `${path}/mirror`, { source: "https://github.com/octo/demo" })).status, 403);
+
+    // Git first: branches plus the source's pull request heads.
+    const dir = join(work, "demo");
+    const head = await sh(dir, "rev-parse", "HEAD");
+    const base = await sh(dir, "rev-parse", "HEAD~1");
+    await ok(ALICE, "POST", `${path}/mirror`, { source: "https://github.com/octo/demo" });
+    await sh(dir, "push", "-q", cloneUrl(ALICE, `alice/${M}`), `${base}:refs/heads/main`, `${head}:refs/pull/2/head`);
+    const denied = await gitFails(dir, "push", "-q", cloneUrl(BOB, `alice/${M}`), `${head}:refs/heads/main`);
+    assert.match(denied, /mirrors https:\/\/github.com\/octo\/demo/);
+
+    const t = (day: number) => `2020-01-0${day}T10:00:00Z`;
+    const pull = (comments: any[]) => ({
+      kind: "pull", number: 2, title: "Add app", body: "Fixes #1 @fixer", state: "merged", author: "octocat",
+      createdAt: t(2), updatedAt: t(4), mergedAt: t(4), mergedBy: "hubot", base: "main", head: "octocat:feature",
+      baseSha: base, headSha: head, mergedSha: head,
+      reviews: [{ id: "r1", author: "hubot", state: "approved", body: "LGTM", commitSha: head, createdAt: t(3) }],
+      comments,
+    });
+    const lineComment = { id: "c10", author: "hubot", body: "nit", createdAt: t(3), path: "app.ts", line: 2, side: "new", commitSha: head, reviewId: "r1" };
+    const reply = { id: "c11", author: "octocat", body: "fixed", createdAt: t(3), path: "app.ts", line: 2, side: "new", commitSha: head, inReplyTo: "c10" };
+    const first = await ok(ALICE, "POST", `${path}/mirror`, {
+      threads: [
+        { kind: "issue", number: 1, title: "Bug", body: "@fixer please look", state: "closed", author: "octocat", createdAt: t(1), updatedAt: t(4), closedAt: t(4),
+          comments: [{ id: "c1", author: "hubot", body: "first", createdAt: t(2) }, { id: "c2", author: "octocat", body: "second", createdAt: t(3) }] },
+        pull([lineComment, reply, { id: "c12", author: "octocat", body: "merging", createdAt: t(4) }]),
+        { kind: "discussion", number: 3, title: "Ideas", body: "", state: "open", author: "octocat", category: "ideas", createdAt: t(5), comments: [] },
+      ],
+      releases: [{ tag: "v1.0.0", name: "One", body: "notes", author: "octocat", targetSha: head, createdAt: t(4), publishedAt: t(4) }],
+      wiki: [{ title: "Home", content: "# Welcome", author: "octocat", updatedAt: t(5) }],
+    });
+    assert.equal(first.threads, 3);
+    assert.equal(first.releases[0].tag, "v1.0.0");
+
+    const issue = await ok(ALICE, "GET", `${path}/issues/1`);
+    assert.equal(issue.item.author_name, "octocat");
+    assert.equal(issue.item.created_at, "2020-01-01 10:00:00");
+    assert.equal(issue.item.state, "closed");
+    assert.deepEqual(issue.comments.map((c: any) => [c.author_name, c.body]), [["hubot", "first"], ["octocat", "second"]]);
+    const pr = await ok(ALICE, "GET", `${path}/pulls/2`);
+    assert.equal(pr.item.state, "merged");
+    assert.equal(pr.item.merged_by, "hubot");
+    assert.equal(pr.reviews[0].state, "approved");
+    const [nit, fixed] = pr.comments.filter((c: any) => c.path === "app.ts");
+    assert.equal(fixed.in_reply_to, nit.id);
+    const files = await ok(ALICE, "GET", `${path}/pulls/2/files`);
+    assert.ok(files.files.length > 0, "merged mirror pull requests have a diff");
+    assert.equal((await ok(ALICE, "GET", `${path}/discussions/3`)).item.category, "ideas");
+    assert.equal((await ok(ALICE, "GET", `${path}/wiki/home`)).page.content, "# Welcome");
+    assert.equal((await ok(ALICE, "GET", `${path}/releases/tags/v1.0.0`)).release.name, "One");
+    // Mirrored @mentions are not commands: no agent was dispatched and no workspace exists.
+    assert.equal((await ok(ALICE, "GET", `${path}/workspaces`)).workspaces.length, 0);
+
+    // Re-import: an edited comment updates, a deleted one goes, nothing duplicates; issue #1 became a discussion.
+    await ok(ALICE, "POST", `${path}/mirror`, {
+      threads: [
+        pull([{ ...lineComment, body: "nit (edited)" }, reply]),
+        { kind: "discussion", number: 1, title: "Bug", body: "", state: "open", author: "octocat", createdAt: t(1), comments: [] },
+      ],
+      releases: [],
+      wiki: [],
+    });
+    const again = await ok(ALICE, "GET", `${path}/pulls/2`);
+    assert.deepEqual(again.comments.map((c: any) => c.body), ["nit (edited)", "fixed"]);
+    assert.equal(again.comments[1].in_reply_to, again.comments[0].id);
+    assert.equal(again.reviews.length, 1);
+    assert.equal((await api(ALICE, "GET", `${path}/issues/1`)).status, 404);
+    assert.equal((await ok(ALICE, "GET", `${path}/discussions/1`)).item.title, "Bug");
+    assert.equal((await ok(ALICE, "GET", `${path}/releases`)).releases.length, 0);
+    assert.equal((await ok(ALICE, "GET", `${path}/wiki`)).pages.length, 0);
+
+    // The source owns the number sequence and merges.
+    assert.equal((await api(ALICE, "POST", `${path}/issues`, { title: "native" })).status, 409);
+    assert.equal((await api(ALICE, "POST", `${path}/pulls/2/merge`, { method: "merge" })).status, 409);
+    assert.equal((await ok(ALICE, "GET", path)).repository.mirror_of, "https://github.com/octo/demo");
+  });
 });

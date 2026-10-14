@@ -78,8 +78,11 @@ export async function afterPush(
   for (const change of changes.slice(0, MAX_REFS_PER_PUSH)) {
     if (!change.ref.startsWith("refs/heads/") || change.after === ZERO_SHA) continue;
     const branch = shortRefName(change.ref);
-    tasks.push(updatePullHeads(env, exec, repo, branch, change.after, principal));
-    tasks.push(markMergedByPush(env, exec, repo, branch, change.after, principal));
+    // A mirror's pull requests come from its source, heads and merges included.
+    if (!repo.mirror_of) {
+      tasks.push(updatePullHeads(env, exec, repo, branch, change.after, principal));
+      tasks.push(markMergedByPush(env, exec, repo, branch, change.after, principal));
+    }
     if (branch === defaultBranch && repo.kind === "repo") tasks.push(scheduleIndex(env, { ...repo, default_branch: defaultBranch }, change.after));
   }
   for (const result of await Promise.allSettled(tasks)) {

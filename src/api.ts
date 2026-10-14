@@ -7,6 +7,7 @@ import {
   createRepoHook, deleteRepoHook, listAgents, listRepoHooks, pingRepoHook, repoHookDeliveries, updateRepoHook,
 } from "./hooks.ts";
 import { fail } from "./http.ts";
+import { importMirror } from "./mirror.ts";
 import { getOverlaps } from "./overlaps.ts";
 import { star, stargazers, starStatus, unstar } from "./profiles.ts";
 import {
@@ -123,6 +124,8 @@ const routes: Route[] = [
   ["PUT", "/releases/:id/assets/:name", uploadAsset],
   ["DELETE", "/releases/:id/assets/:name", deleteAsset],
 
+  ["POST", "/mirror", importMirror],
+
   ["GET", "/wiki", listWikiPages],
   ["GET", "/wiki/:slug", getWikiPage],
   ["PUT", "/wiki/:slug", putWikiPage],
@@ -133,6 +136,8 @@ const compiled = routes.map(([method, pattern, handler]) => {
   const source = pattern.split("/").map((part) => (part.startsWith(":") ? "([^/]+)" : part)).join("/");
   return { method, regex: new RegExp(`^${source}$`), handler };
 });
+
+const MIRROR_OWNED = /^\/(?:issues|discussions|pulls|pulls\/[^/]+\/merge)$/;
 
 export const REPO_API = /^\/api\/repos\/([^/]+)\/([^/]+)(\/.*)?$/;
 
@@ -151,5 +156,9 @@ export async function handleRepoApi(request: Request, env: Env, exec: ExecutionC
 
   const params = rest.match(route.regex)!.slice(1).map((value) => decodeURIComponent(value));
   const ctx = await loadRepoContext(request, env, exec, decodeURIComponent(owner), decodeURIComponent(name));
+  // A mirror's numbers and merges belong to its source.
+  if (ctx.repo.mirror_of && method === "POST" && MIRROR_OWNED.test(rest)) {
+    throw fail(409, `This repository mirrors ${ctx.repo.mirror_of}; open issues, pull requests and discussions there`);
+  }
   return route.handler(ctx, ...params);
 }

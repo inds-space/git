@@ -135,6 +135,38 @@ workspace's issue.
 
 `GET /wiki`, `GET|PUT|DELETE /wiki/{slug}` (`{title, content}`).
 
+### Mirrors
+
+`POST /mirror` (admin) imports content from another forge (GitHub) with its
+original numbers, authors and dates, without webhooks or agent dispatch:
+
+```json
+{
+  "source": "https://github.com/owner/repo",
+  "threads": [{
+    "kind": "issue|pull|discussion", "number": 12, "title": "", "body": "", "state": "open|closed|merged",
+    "author": "octocat", "createdAt": "ISO 8601", "updatedAt": "", "closedAt": "", "category": "ideas",
+    "base": "main", "head": "feature", "baseSha": "", "headSha": "", "mergedSha": "", "mergedAt": "", "mergedBy": "", "draft": false,
+    "comments": [{ "id": "source id", "author": "", "body": "", "createdAt": "", "updatedAt": "",
+                   "path": "", "line": 3, "side": "old|new", "commitSha": "", "reviewId": "", "inReplyTo": "" }],
+    "reviews": [{ "id": "", "author": "", "state": "approved|changes_requested|commented", "body": "", "commitSha": "", "createdAt": "" }]
+  }],
+  "releases": [{ "tag": "v1", "name": "", "body": "", "draft": false, "prerelease": false, "author": "", "createdAt": "", "publishedAt": "" }],
+  "wiki": [{ "title": "Home", "content": "", "author": "", "updatedAt": "" }]
+}
+```
+
+Every field is optional; `source` marks the repository as a mirror
+(`repository.mirror_of`). Threads are upserted by number and arrive complete:
+comments and reviews missing from a re-import are deleted. `releases` and
+`wiki` are complete sets: anything missing is deleted. At most 50 threads per
+request. Returns `{threads, releases: [{id, tag, assets: [{name, size}]}]}`;
+upload release files with `PUT /releases/{id}/assets/{name}`.
+
+On a mirror, new issues, discussions and pull requests and merges are refused
+(409; the source owns them), only admins can push, and they may push
+`refs/pull/N/head`, which diffs of mirrored pull requests read.
+
 ## Git and LFS
 
 `https://git.inds.space/{owner}/{repo}.git` — Smart HTTP (protocol v0 and v2).

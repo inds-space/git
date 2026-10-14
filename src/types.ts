@@ -64,6 +64,8 @@ export interface RepoRow {
   parent_id: number | null;
   archived: number;
   source_url: string | null;
+  /** Set on mirrors: the repository they mirror (issues, pull requests and Git come from there). */
+  mirror_of: string | null;
   star_count: number;
   fork_count: number;
   pushed_at: string | null;

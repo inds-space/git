@@ -32,7 +32,8 @@ function gitError(status: number, message: string, challenge = false): Response 
 function rejectPush(repo: RepoRow, principal: AuthPrincipal | null, updates: RefUpdate[]): string | null {
   for (const update of updates) {
     const branch = update.ref.startsWith("refs/heads/") ? shortRefName(update.ref) : null;
-    if (!branch && update.ref.startsWith("refs/pull/")) return `${update.ref} is managed by the forge`;
+    // Mirrors carry their source's pull request heads; elsewhere the forge writes them.
+    if (!branch && update.ref.startsWith("refs/pull/") && !repo.mirror_of) return `${update.ref} is managed by the forge`;
     if (branch === repo.default_branch && update.new === ZERO_SHA) return `the default branch ${branch} cannot be deleted`;
     if (principal?.token?.branches) {
       if (!branch) return `this credential may only push branches, not ${update.ref}`;
@@ -68,6 +69,7 @@ export async function proxyGit(request: Request, env: Env, exec: ExecutionContex
     return gitError(403, "Write access to this repository is required");
   }
   if (required === "write" && repo.archived) return gitError(403, "This repository is archived and read-only");
+  if (required === "write" && repo.mirror_of && permission !== "admin") return gitError(403, `This repository mirrors ${repo.mirror_of}; push there`);
 
   using artifact = await env.ARTIFACTS.get(repo.artifact_name);
   const info = await artifact.info();

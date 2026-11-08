@@ -6,8 +6,7 @@ import type { AuthPrincipal, Env } from "./types.ts";
 // MCP server (Streamable HTTP, stateless, JSON responses). Every tool is a
 // thin wrapper over the REST API, called internally as the same principal, so
 // permissions, token limits and events behave exactly as they do over HTTP.
-// Sign-in is OAuth through auth.inds.space (scopes git:read / git:write);
-// personal access tokens and forge repository tokens work as bearer tokens too.
+// Cloudflare Access manages OAuth and forwards a signed identity assertion.
 
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const SERVER_INFO = { name: "git.inds.space", title: "IND's Space Git", version: "0.1.0" };
@@ -246,22 +245,21 @@ function rpcError(id: RpcRequest["id"], code: number, message: string) {
 }
 
 export function protectedResourceMetadata(env: Env): Response {
-  const authOrigin = (env.AUTH_ORIGIN || "https://auth.inds.space").replace(/\/$/, "");
   return Response.json({
     resource: `${forgeOrigin(env)}/mcp`,
-    authorization_servers: [`${authOrigin}/api/auth`],
-    scopes_supported: ["git:read", "git:write"],
+    authorization_servers: [forgeOrigin(env)],
+    scopes_supported: ["openid", "email", "profile"],
     bearer_methods_supported: ["header"],
     resource_name: "IND's Space Git",
     resource_documentation: `${forgeOrigin(env)}/llms.txt`,
   }, { headers: { "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } });
 }
 
-function unauthorized(env: Env, error = "Sign in with auth.inds.space or send a personal access token"): Response {
+function unauthorized(env: Env, error = "Sign in with Cloudflare Access"): Response {
   return Response.json({ error }, {
     status: 401,
     headers: {
-      "www-authenticate": `Bearer resource_metadata="${forgeOrigin(env)}/.well-known/oauth-protected-resource/mcp", scope="git:read git:write"`,
+      "www-authenticate": `Bearer resource_metadata="${forgeOrigin(env)}/.well-known/oauth-protected-resource/mcp"`,
     },
   });
 }

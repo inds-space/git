@@ -1,5 +1,6 @@
+import { managePersonalTokens } from "./personal-tokens.ts";
 import { handleRepoApi, REPO_API } from "./api.ts";
-import { authenticate, currentPrincipal, proxyAuthMachine, requireUser } from "./auth.ts";
+import { authenticate, currentPrincipal, requireUser } from "./auth.ts";
 import { ownerHooks } from "./hooks.ts";
 import { fail, json } from "./http.ts";
 import { getOwner, lookupUsers, rememberPrincipal, starredRepos } from "./profiles.ts";
@@ -19,13 +20,13 @@ export async function handleApi(request: Request, env: Env, exec: ExecutionConte
   if (path === "/api/auth/me" && request.method === "GET") return currentPrincipal(request, env);
 
   if (path === "/api/auth/git-keys") {
-    if (request.method === "GET" || request.method === "POST") return proxyAuthMachine(request, env, "/api/machine/git-keys");
+    if (request.method === "GET" || request.method === "POST") return managePersonalTokens(request, env, await requireUser(request, env));
     return methodNotAllowed("GET, POST");
   }
   const gitKey = path.match(/^\/api\/auth\/git-keys\/([^/]+)$/);
   if (gitKey) {
     if (request.method !== "DELETE") return methodNotAllowed("DELETE");
-    return proxyAuthMachine(request, env, "/api/machine/git-keys/" + encodeURIComponent(decodeURIComponent(gitKey[1])));
+    return managePersonalTokens(request, env, await requireUser(request, env), decodeURIComponent(gitKey[1]));
   }
 
   if (path === "/api/repos") {

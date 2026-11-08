@@ -24,7 +24,7 @@ function handleError(error: unknown): Response {
  */
 function checkOrigin(request: Request, env: Env, url: URL): void {
   if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return;
-  if (!request.headers.get("cookie")) return;
+  if (!request.headers.get("cookie") && !request.headers.get("cf-access-jwt-assertion")) return;
   const origin = request.headers.get("origin");
   if (origin !== url.origin && origin !== forgeOrigin(env)) throw fail(403, "Cross-origin request rejected");
 }
@@ -58,6 +58,11 @@ export default {
     try {
       const gated = checkTestGate(request, env);
       if (gated) return gated;
+
+      if (url.pathname === "/__access/login") {
+        const target = new URL(url.searchParams.get("returnTo") || "/", url.origin);
+        return new Response(null,{status:302,headers:{location:target.origin === url.origin ? target.href : url.origin + "/","cache-control":"private, no-store"}});
+      }
 
       if (isGitRequest(url.pathname)) return await proxyGit(request, env, exec);
 

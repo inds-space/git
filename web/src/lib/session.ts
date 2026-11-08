@@ -1,7 +1,7 @@
-// The signed-in IND's Space account (shared auth.inds.space session cookie).
+// The signed-in Cloudflare Access identity.
 
 import { useEffect, useState } from "preact/hooks";
-import { api, ApiError, AUTH_ORIGIN, invalidate } from "./api";
+import { api, ApiError, invalidate } from "./api";
 import type { Principal } from "./types";
 
 type State = { status: "loading" } | { status: "anonymous" } | { status: "signed-in"; me: Principal };
@@ -40,7 +40,10 @@ export function useMe(): Principal | null {
 }
 
 export function signInUrl(returnTo = location.href): string {
-  return `${AUTH_ORIGIN}/sign-in?returnTo=${encodeURIComponent(returnTo)}`;
+  const url = new URL("/__access/login", location.origin);
+  const target = new URL(returnTo, location.origin);
+  if (target.origin === location.origin) url.searchParams.set("returnTo", target.pathname + target.search + target.hash);
+  return url.toString();
 }
 
 export function signIn(returnTo?: string) {
@@ -48,17 +51,12 @@ export function signIn(returnTo?: string) {
 }
 
 export async function signOut() {
-  await fetch(`${AUTH_ORIGIN}/api/auth/sign-out`, {
-    method: "POST",
-    credentials: "include",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  }).catch(() => undefined);
   try {
     localStorage.removeItem("inds-dev-token");
   } catch {}
   invalidate();
   set({ status: "anonymous" });
+  location.assign("/cdn-cgi/access/logout");
 }
 
 /** Owners the viewer can create repositories under: themselves and orgs they administer. */

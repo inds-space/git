@@ -30,7 +30,7 @@ export function UserSettings({ section }: { section: string }) {
   }
   return (
     <div class="container page">
-      <div class="page-head"><div><h1>Settings</h1><p>Git access, agents and integrations for {session.me.username ?? session.me.name}. Your profile and sign-in methods live in your <a href="https://myaccount.inds.space/" data-native>IND's Space account</a>.</p></div></div>
+      <div class="page-head"><div><h1>Settings</h1><p>Git access, agents and integrations for {session.me.username ?? session.me.name}. Your profile and sign-in methods live in your <a href="https://internetfirewall.cloudflareaccess.com/" data-native>Cloudflare Access account</a>.</p></div></div>
       <div class="settings">
         <nav class="settings-nav" aria-label="Settings">
           {SECTIONS.map((item) => <a key={item.id} href={`/settings/${item.id}`} aria-current={section === item.id ? "page" : undefined}><Icon name={item.icon} />{item.label}</a>)}
@@ -237,7 +237,7 @@ function Mcp() {
           <McpSetup />
           <dl class="kv">
             <dt>Server</dt><dd class="mono">{ORIGIN}/mcp</dd>
-            <dt>Sign-in</dt><dd>OAuth with your IND's Space account (scopes <code>git:read</code>, <code>git:write</code>)</dd>
+            <dt>Sign-in</dt><dd>OAuth with your Cloudflare Access account (scopes <code>git:read</code>, <code>git:write</code>)</dd>
             <dt>Docs for agents</dt><dd><a href="/llms.txt" data-native>{ORIGIN}/llms.txt</a></dd>
           </dl>
         </div>

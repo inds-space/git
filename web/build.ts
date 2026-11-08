@@ -9,7 +9,7 @@ import { join } from "node:path";
 const root = new URL("..", import.meta.url).pathname;
 const out = join(root, "public");
 const watch = process.argv.includes("--watch");
-const AUTH_ORIGIN = process.env.AUTH_ORIGIN ?? "https://auth.inds.space";
+const AUTH_ORIGIN = "https://internetfirewall.cloudflareaccess.com";
 
 const CSP = [
   "default-src 'none'",

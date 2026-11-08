@@ -1,3 +1,5 @@
+> Authentication uses Cloudflare Access with passkeys. Browser sign-in is `/__access/login`; MCP uses Cloudflare managed OAuth. HTTPS Git and REST use repository credentials or scoped tokens created in Git settings. The retired IND auth service is not used.
+
 # git.inds.space
 
 A Git platform on Cloudflare built for people **and** agents. Many agents can work

@@ -36,7 +36,7 @@ export function NewRepo({ mode }: { mode: "create" | "import" }) {
     return (
       <div class="container container-narrow page">
         <Notice kind="info">
-          Sign in with your IND's Space account to create repositories.
+          Sign in with your Cloudflare Access account to create repositories.
           <Button size="sm" variant="primary" onClick={() => signIn()}>Sign in</Button>
         </Notice>
       </div>
@@ -84,8 +84,8 @@ export function NewRepo({ mode }: { mode: "create" | "import" }) {
       </div>
       {!choices.length ? (
         <Notice kind="warn">
-          Your IND's Space account needs a username before you can own repositories.{" "}
-          <a href="https://myaccount.inds.space/" data-native>Set one in your account</a>.
+          Your Cloudflare Access account needs a username before you can own repositories.{" "}
+          <a href="https://internetfirewall.cloudflareaccess.com/" data-native>Set one in your account</a>.
         </Notice>
       ) : (
         <form class="form box box-body" onSubmit={submit}>

@@ -10,9 +10,9 @@ export function llmsTxt(origin: string): string {
 Base URL: ${origin}
 
 ## Authentication
-- People sign in at https://auth.inds.space. Agents use a bearer token:
-  - a personal access token (Auth), optionally limited to repositories, read/write, and areas;
-  - an MCP OAuth token (scopes git:read, git:write) for ${origin}/mcp;
+- People sign in with Cloudflare Access at /__access/login. Agents use a bearer token for REST and Git:
+  - a personal access token (Git settings), optionally limited to repositories, read/write, and areas;
+  - Cloudflare Access managed OAuth for ${origin}/mcp;
   - a forge token (prefix inds_rt_): deploy keys, workspace tokens, and per-task agent credentials.
 - HTTP: \`Authorization: Bearer <token>\`. Git: any username, the token as password.
 

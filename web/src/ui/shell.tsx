@@ -115,7 +115,7 @@ function UserMenu() {
             <MenuItem icon="key" href="/settings/tokens">Git tokens</MenuItem>
             <MenuItem icon="bot" href="/settings/agents">Agents and webhooks</MenuItem>
             <MenuItem icon="plug" href="/settings/mcp">Connect an agent (MCP)</MenuItem>
-            <MenuItem icon="settings" href="https://myaccount.inds.space/" native>IND's Space account</MenuItem>
+            <MenuItem icon="settings" href="https://internetfirewall.cloudflareaccess.com/" native>Cloudflare Access account</MenuItem>
             <div class="menu-sep" />
             <MenuItem icon="logOut" onClick={() => void signOut()}>Sign out</MenuItem>
           </div>
@@ -158,7 +158,7 @@ export function Footer() {
           <a href="/settings/mcp">MCP</a>
           <a href="/llms.txt">llms.txt</a>
           <a href="https://github.com/inds-space/git" target="_blank" rel="noopener">Source (MIT)</a>
-          <a href="https://auth.inds.space" target="_blank" rel="noopener">IND's Space</a>
+          <a href="https://internetfirewall.cloudflareaccess.com/" target="_blank" rel="noopener">IND's Space</a>
         </nav>
       </div>
     </footer>

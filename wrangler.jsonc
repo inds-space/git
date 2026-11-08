@@ -64,11 +64,15 @@
       "/health",
       "/mcp",
       "/llms.txt",
-      "/.well-known/*"
+      "/.well-known/*",
+      "/__access/*"
     ]
   },
   "vars": {
-    "AUTH_ORIGIN": "https://auth.inds.space",
+    "ACCESS_TEAM_DOMAIN": "internetfirewall.cloudflareaccess.com",
+    "ACCESS_AUD": "21a9218e6bbcc542874860ee3f325fbb1ee09aa9ec43f5cb10e92b80c5070da4,9445e47f2d3b89c6af8d57f9a60810a6273e314233e7fefd4ae02f41c3cc5d19",
+    // Set ACCESS_OWNER_EMAIL and FORGE_MASTER_KEY as Worker secrets.
+    "ACCESS_OWNER_USER_ID": "ozS5HwVCbFfMVAeT6RqVZPr0",
     "FORGE_ORIGIN": "https://git.inds.space",
     "EMBEDDING_MODEL": "@cf/qwen/qwen3-embedding-0.6b"
   },
@@ -84,7 +88,6 @@
       "r2_buckets": [{ "binding": "STORAGE", "bucket_name": "git-dev-storage" }],
       "workflows": [{ "name": "inds-git-dev-index", "binding": "INDEXER", "class_name": "IndexWorkflow" }],
       "vars": {
-        "AUTH_ORIGIN": "https://auth.inds.space",
         "FORGE_ORIGIN": "http://localhost:8787",
         "ENVIRONMENT": "test",
         "ARTIFACTS_EMULATOR": "http://127.0.0.1:8790",
@@ -115,7 +118,6 @@
       "workflows": [{ "name": "inds-git-test-index", "binding": "INDEXER", "class_name": "IndexWorkflow" }],
       "triggers": { "crons": ["*/5 * * * *"] },
       "vars": {
-        "AUTH_ORIGIN": "https://auth.inds.space",
         "FORGE_ORIGIN": "https://inds-git-test.indishere-on.workers.dev",
         "EMBEDDING_MODEL": "@cf/qwen/qwen3-embedding-0.6b",
         "ENVIRONMENT": "test"

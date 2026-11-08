@@ -82,7 +82,10 @@ export interface Env {
   AI: Ai;
   VECTORIZE: VectorizeIndex;
   INDEXER: Workflow<IndexWorkflowParams>;
-  AUTH_ORIGIN?: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
+  ACCESS_OWNER_EMAIL?: string;
+  ACCESS_OWNER_USER_ID?: string;
   FORGE_ORIGIN?: string;
   /** Base64 32-byte key encrypting webhook secrets. */
   FORGE_MASTER_KEY: string;

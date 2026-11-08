@@ -1,4 +1,4 @@
-import { authenticate, credentialFromRequest, requireUser } from "./auth.ts";
+import { authenticate, requireUser } from "./auth.ts";
 import { fail, json, noContent, pageParams } from "./http.ts";
 import type { AuthPrincipal, Env, RepoContext, RepoRow } from "./types.ts";
 
@@ -167,14 +167,8 @@ export async function lookupUsers(request: Request, env: Env, usernames: string[
       .filter((p) => p.username && wanted.includes(p.username.toLowerCase()) && !seen.has(p.id!) && seen.add(p.id!))
       .map((p) => ({ id: p.id!, username: p.username!, name: p.name ?? p.username!, image: null }));
   }
-  const headers = new Headers({ accept: "application/json" });
-  for (const name of ["cookie", "authorization", "x-api-key"]) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
-  }
-  if (!credentialFromRequest(request) && !request.headers.get("cookie")) return [];
-  const origin = (env.AUTH_ORIGIN || "https://auth.inds.space").replace(/\/$/, "");
-  const response = await fetch(`${origin}/api/machine/users?usernames=${encodeURIComponent(usernames.join(","))}`, { headers });
-  if (!response.ok) throw fail(502, "Could not look up users");
-  return ((await response.json()) as { users: PublicUser[] }).users;
+  await requireUser(request, env);
+  const placeholders=usernames.map((_,i)=>`?${i+1}`).join(",");
+  const rows=await env.DB.prepare(`SELECT id,slug AS username,name,avatar_url AS image FROM profiles WHERE type='user' AND lower(slug) IN (${placeholders})`).bind(...usernames.map(n=>n.toLowerCase())).all<PublicUser>();
+  return rows.results;
 }

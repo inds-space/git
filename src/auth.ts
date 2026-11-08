@@ -1,21 +1,10 @@
+import { accessIdentity } from "./cloudflare-access.ts";
+import { personalToken, tokenGrant } from "./personal-tokens.ts";
 import { fail } from "./http.ts";
 import { principalFromRepoToken, REPO_TOKEN_PREFIX } from "./tokens.ts";
 import { ALL_AREAS, type Area, type AuthPrincipal, type Env, type Permission, type RepoContext, type RepoRow, type TokenGrant } from "./types.ts";
 
 const rank: Record<Permission, number> = { read: 1, write: 2, admin: 3 };
-
-function authOrigin(env: Env): string {
-  return (env.AUTH_ORIGIN || "https://auth.inds.space").replace(/\/$/, "");
-}
-
-function identityHeaders(request: Request): Headers {
-  const headers = new Headers({ accept: "application/json" });
-  for (const name of ["cookie", "authorization", "x-api-key", "user-agent", "origin", "cf-connecting-ip"]) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
-  }
-  return headers;
-}
 
 /** Bearer, Basic (password part) or x-api-key credential, if any. */
 export function credentialFromRequest(request: Request): string | null {
@@ -84,39 +73,22 @@ async function resolvePrincipal(request: Request, env: Env, exec?: ExecutionCont
     };
   }
 
-  const hasCredential = !!credential || !!request.headers.get("cookie");
-  if (!hasCredential) return null;
-
-  const response = await fetch(authOrigin(env) + "/api/machine/principal", {
-    method: "GET",
-    headers: identityHeaders(request),
-    redirect: "manual",
+  if (credential?.startsWith("inds_git_")) {
+    const row = await personalToken(env, credential);
+    if (!row || row.user_id !== env.ACCESS_OWNER_USER_ID) return null;
+    const principal = await ownerPrincipal(env, "api_key");
+    principal.token = tokenGrant(row);
+    if (exec) exec.waitUntil(env.DB.prepare("UPDATE git_personal_tokens SET last_request=?1 WHERE id=?2").bind(new Date().toISOString(),row.id).run());
+    return principal;
+  }
+  if (!env.ACCESS_OWNER_EMAIL) return null;
+  const identity = await accessIdentity(request, {
+    teamDomain: env.ACCESS_TEAM_DOMAIN ?? "internetfirewall.cloudflareaccess.com",
+    audiences: (env.ACCESS_AUD ?? "").split(","),
+    ownerEmail: env.ACCESS_OWNER_EMAIL,
+    allowCookie: true,
   });
-  if (!response.ok) return null;
-
-  const body = await response.json() as {
-    active?: boolean;
-    authType?: "session" | "api_key" | "oauth";
-    token?: unknown;
-    user?: { id?: string; name?: string; email?: string; username?: string | null; image?: string | null };
-    roles?: string[];
-    permissions?: string[];
-    organizations?: Array<{ id: string; name: string; slug: string; role: string }>;
-  };
-  if (!body.active || !body.user?.id || !body.authType) return null;
-
-  return {
-    id: body.user.id,
-    name: body.user.name ?? body.user.username ?? body.user.id,
-    email: body.user.email ?? "",
-    username: body.user.username ?? undefined,
-    image: body.user.image ?? null,
-    authType: body.authType,
-    roles: body.roles ?? [],
-    permissions: body.permissions ?? [],
-    organizations: body.organizations ?? [],
-    token: normalizeGrant(body.token, body.authType),
-  };
+  return identity ? ownerPrincipal(env, "session") : null;
 }
 
 export async function requireAuth(request: Request, env: Env): Promise<AuthPrincipal> {
@@ -138,25 +110,10 @@ export async function currentPrincipal(request: Request, env: Env): Promise<Resp
   return Response.json({ principal }, { headers: { "Cache-Control": "no-store" } });
 }
 
-export async function proxyAuthMachine(request: Request, env: Env, path: string): Promise<Response> {
-  const headers = identityHeaders(request);
-  const contentType = request.headers.get("content-type");
-  if (contentType) headers.set("content-type", contentType);
-
-  const upstream = await fetch(authOrigin(env) + path, {
-    method: request.method,
-    headers,
-    body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-    redirect: "manual",
-  });
-
-  const responseHeaders = new Headers();
-  for (const name of ["content-type", "cache-control", "pragma"]) {
-    const value = upstream.headers.get(name);
-    if (value) responseHeaders.set(name, value);
-  }
-  responseHeaders.set("Cache-Control", "no-store");
-  return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: responseHeaders });
+async function ownerPrincipal(env: Env, authType: "session" | "api_key"): Promise<AuthPrincipal> {
+  if (!env.ACCESS_OWNER_USER_ID) throw new Error("Owner identity mapping is missing");
+  const orgs = await env.DB.prepare("SELECT id,name,slug FROM profiles WHERE type='org'").all<{id:string;name:string;slug:string}>();
+  return {id:env.ACCESS_OWNER_USER_ID,name:"Admin",username:"admin",email:env.ACCESS_OWNER_EMAIL ?? "",image:null,authType,roles:["admin"],permissions:["*"],organizations:orgs.results.map(org=>({...org,role:"owner"})),token:null};
 }
 
 export function isOrgAdmin(principal: AuthPrincipal, orgId: string): boolean {

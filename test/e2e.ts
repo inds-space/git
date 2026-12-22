@@ -505,7 +505,7 @@ describe("forge end to end", () => {
     const denied = await rpc("tools/call", { name: "create_branch", arguments: { repo: `alice/${R}`, name: "x" } }, CAROL);
     assert.equal(denied.body.result.isError, true);
     const metadata = await ok(null, "GET", "/.well-known/oauth-protected-resource/mcp");
-    assert.deepEqual(metadata.scopes_supported, ["git:read", "git:write"]);
+    assert.deepEqual(metadata.scopes_supported, ["openid", "email", "profile"]);
   });
 
   test("stars, profiles and private repositories", async () => {
